@@ -131,6 +131,10 @@ struct Row {
     /// Length of the display row, including the `\n` if one exists.
     row_len: usize,
 
+    /// Number of display columns occupied by the row, which may be less than the
+    /// width of the display if the next character is too wide to fit.
+    row_width: u32,
+
     /// Buffer position corresponding to the first character of the buffer line.
     line_pos: usize,
 
@@ -147,8 +151,8 @@ struct Row {
     cols: u32,
 }
 
-// Represents a point on the display and additional state used during the rendering
-// process.
+/// Represents a point on the display and additional state used during the rendering
+/// process.
 struct Spot<'a> {
     /// Current rendering position in the buffer.
     pos: usize,
@@ -181,11 +185,12 @@ impl Row {
     fn find_row(buffer: &Buffer, pos: usize, cols: u32) -> Row {
         let (line_pos, next_pos, is_bottom) = find_line_bounds(buffer, pos);
         let line_len = next_pos - line_pos;
-        let row_pos = pos - ((pos - line_pos) % (cols as usize));
-        let row_len = cmp::min(line_len - (row_pos - line_pos), cols as usize);
+        let (row_pos, row_len, row_width) =
+            locate_row(buffer, line_pos, line_len, is_bottom, pos, cols);
         Row {
             row_pos,
             row_len,
+            row_width,
             line_pos,
             line_len,
             line: nav::find_location(buffer, line_pos).line,
@@ -194,18 +199,20 @@ impl Row {
         }
     }
 
-    /// Returns the buffer position of `col` relative to the starting position of
-    /// the row.
+    /// Returns a pair containing the buffer position and display column of the
+    /// character that covers `try_col`, where the column may be less than `try_col`
+    /// if it falls on the right half of a wide character or extends beyond the end
+    /// of the row.
     #[inline]
-    fn pos_of(&self, col: u32) -> usize {
-        self.row_pos + (col as usize)
+    fn locate(&self, buffer: &Buffer, try_col: u32) -> (usize, u32) {
+        pos_at_col(buffer, self.row_pos, self.end_col_pos(), try_col, self.cols)
     }
 
-    /// Returns the column number of `pos` relative to the starting position of the
+    /// Returns the display column of `pos` relative to the starting position of the
     /// row.
     #[inline]
-    fn col_of(&self, pos: usize) -> u32 {
-        (pos - self.row_pos) as u32
+    fn col_of(&self, buffer: &Buffer, pos: usize) -> u32 {
+        width_of(buffer, self.row_pos, pos, self.cols)
     }
 
     /// Returns the buffer position of the right-most column number of this row.
@@ -221,40 +228,104 @@ impl Row {
         self.row_pos + self.row_len < self.line_pos + self.line_len
     }
 
-    /// Returns a possibly smaller value of `col` if it extends beyond the end of
-    /// the row.
-    ///
-    /// In most cases, the right-most column aligns to the last character of the row,
-    /// which is usually `\n` but may also be any other character if the row wraps.
-    /// However, if this is the bottom-most row in the buffer, there is no terminating
-    /// `\n`, and thus the right-most column is right of the last character.
-    #[inline]
-    fn snap(&self, col: u32) -> u32 {
-        cmp::min(col, self.adjusted_len() as u32)
-    }
-
     /// Returns an updated version of this row based on the assumption of underlying
     /// changes to the buffer.
     ///
-    /// Note that none of `row_pos`, `line_pos`, and `line` are modified as part of
-    /// this update, as those are assumed to be unchanged.
+    /// Note that neither `line_pos` nor `line` are modified as part of this update,
+    /// as those are assumed to be unchanged.
     ///
     /// The rationale for this function is that an insertion or deletion of text is
     /// always relative to the current row, and that such a change would never
     /// alter the values noted above.
+    ///
+    /// However, the starting position of the row may change, because the boundary
+    /// of the preceding row depends on the width of the first character of this row.
+    /// For example, a preceding row may end early because a wide character does not
+    /// fit, but replacing that wide character with a narrow one would allow it to
+    /// move to the preceding row. In such cases, the resulting row is the preceding
+    /// row, which can be detected by comparing `row_pos` of both rows.
     fn update(&self, buffer: &Buffer) -> Row {
         let (next_pos, is_bottom) = nav::find_next_line(buffer, self.line_pos);
         let line_len = next_pos - self.line_pos;
-        let row_len = cmp::min(
-            line_len - (self.row_pos - self.line_pos),
-            self.cols as usize,
+        let (row_pos, row_len, row_width) = locate_row(
+            buffer,
+            self.line_pos,
+            line_len,
+            is_bottom,
+            self.row_pos,
+            self.cols,
         );
         Row {
+            row_pos,
             row_len,
+            row_width,
             line_len,
             is_bottom,
             ..*self
         }
+    }
+}
+
+/// Returns a pair containing the length and display width of the row starting at
+/// `row_pos` in `buffer`, which never extends beyond `line_end`.
+///
+/// Rows are filled greedily, which means a row ends when the next character would
+/// extend beyond `cols`. Consequently, a row may occupy fewer than `cols` columns if
+/// the next character is a wide character.
+fn break_row(buffer: &Buffer, row_pos: usize, line_end: usize, cols: u32) -> (usize, u32) {
+    let mut len = 0;
+    let mut width = 0;
+    for c in buffer.forward(row_pos).take(line_end - row_pos) {
+        let w = cell_width(c, cols);
+        if width + w > cols {
+            break;
+        } else {
+            len += 1;
+            width += w;
+        }
+    }
+    (len, width)
+}
+
+/// Returns a tuple containing the starting position, length, and display width of
+/// the row that contains `pos` on the line starting at `line_pos` with `line_len`
+/// characters.
+///
+/// Row boundaries are calculated in exactly the same manner as [`break_row`] by
+/// scanning from the beginning of the line.
+///
+/// If `is_bottom` is `true` and the last row of the line is completely full, then
+/// an empty row follows, which is where `pos` resides if it is the end of the
+/// buffer.
+fn locate_row(
+    buffer: &Buffer,
+    line_pos: usize,
+    line_len: usize,
+    is_bottom: bool,
+    pos: usize,
+    cols: u32,
+) -> (usize, usize, u32) {
+    let mut row_pos = line_pos;
+    let mut len = 0;
+    let mut width = 0;
+    for c in buffer.forward(line_pos).take(line_len) {
+        let w = cell_width(c, cols);
+        if width + w > cols {
+            if pos < row_pos + len {
+                return (row_pos, len, width);
+            } else {
+                row_pos += len;
+                len = 0;
+                width = 0;
+            }
+        }
+        len += 1;
+        width += w;
+    }
+    if pos < row_pos + len || !is_bottom || width < cols {
+        (row_pos, len, width)
+    } else {
+        (row_pos + len, 0, 0)
     }
 }
 
@@ -271,7 +342,7 @@ impl Rowable for Row {
 
     #[inline]
     fn is_bottom(&self) -> bool {
-        self.is_bottom && self.row_len < (self.cols as usize)
+        self.is_bottom && !self.is_wrapping() && self.row_width < self.cols
     }
 
     #[inline]
@@ -292,9 +363,20 @@ impl Rowable for Row {
         if self.row_pos == 0 {
             None
         } else if self.row_pos > self.line_pos {
+            // Row boundaries can only be determined by scanning forward from the
+            // beginning of the line, since characters may have different widths.
+            let (row_pos, row_len, row_width) = locate_row(
+                buffer,
+                self.line_pos,
+                self.line_len,
+                self.is_bottom,
+                self.row_pos - 1,
+                self.cols,
+            );
             let r = Row {
-                row_pos: self.row_pos - (self.cols as usize),
-                row_len: self.cols as usize,
+                row_pos,
+                row_len,
+                row_width,
                 ..*self
             };
             Some(r)
@@ -302,11 +384,12 @@ impl Rowable for Row {
             let pos = self.line_pos - 1;
             let (line_pos, next_pos, is_bottom) = find_line_bounds(buffer, pos);
             let line_len = next_pos - line_pos;
-            let row_pos = pos - ((pos - line_pos) % (self.cols as usize));
-            let row_len = cmp::min(line_len - (row_pos - line_pos), self.cols as usize);
+            let (row_pos, row_len, row_width) =
+                locate_row(buffer, line_pos, line_len, is_bottom, pos, self.cols);
             let r = Row {
                 row_pos,
                 row_len,
+                row_width,
                 line_pos,
                 line_len,
                 line: self.line - 1,
@@ -322,13 +405,12 @@ impl Rowable for Row {
             None
         } else if self.is_wrapping() || self.is_bottom {
             let row_pos = self.row_pos + self.row_len;
-            let row_len = cmp::min(
-                self.line_len - (row_pos - self.line_pos),
-                self.cols as usize,
-            );
+            let (row_len, row_width) =
+                break_row(buffer, row_pos, self.line_pos + self.line_len, self.cols);
             let r = Row {
                 row_pos,
                 row_len,
+                row_width,
                 ..*self
             };
             Some(r)
@@ -336,10 +418,11 @@ impl Rowable for Row {
             let line_pos = self.line_pos + self.line_len;
             let (next_pos, is_bottom) = nav::find_next_line(buffer, line_pos);
             let line_len = next_pos - line_pos;
-            let row_len = cmp::min(line_len, self.cols as usize);
+            let (row_len, row_width) = break_row(buffer, line_pos, next_pos, self.cols);
             let r = Row {
                 row_pos: line_pos,
                 row_len,
+                row_width,
                 line_pos,
                 line_len,
                 line: self.line + 1,
@@ -357,6 +440,7 @@ impl Default for Row {
         Row {
             row_pos: 0,
             row_len: 0,
+            row_width: 0,
             line_pos: 0,
             line_len: 0,
             line: 0,
@@ -380,9 +464,9 @@ impl<'a> Spot<'a> {
         }
     }
 
-    fn next_col(mut self) -> Spot<'a> {
+    fn next_col(mut self, width: u32) -> Spot<'a> {
         self.pos += 1;
-        self.col += 1;
+        self.col += width;
         self.token_pos = self.tokenizer.forward(self.token_pos, 1);
         self
     }
@@ -393,6 +477,15 @@ impl<'a> Spot<'a> {
         self.col = 0;
         self.wrapped = true;
         self.token_pos = self.tokenizer.forward(self.token_pos, 1);
+        self
+    }
+
+    /// Moves to the next row without advancing the buffer position, which happens
+    /// when the current character is too wide to fit on the current row.
+    fn wrap_row(mut self) -> Spot<'a> {
+        self.row += 1;
+        self.col = 0;
+        self.wrapped = true;
         self
     }
 
@@ -441,10 +534,7 @@ impl WrappingRenderer {
     fn set_cursor(&mut self, row: u32, col: u32) -> Point {
         let cursor = Point::new(row, col);
         self.cursor = Some(cursor);
-        self.loc = Location::new(
-            self.cur_row.line,
-            (self.cur_row.row_pos - self.cur_row.line_pos) as u32 + col,
-        );
+        self.loc = Location::new(self.cur_row.line, (self.pos - self.cur_row.line_pos) as u32);
         cursor
     }
 
@@ -461,7 +551,7 @@ impl WrappingRenderer {
                 .findn_down(&self.buffer(), self.pos, self.rows - 1);
 
             if let Some((cur_row, row)) = row_info {
-                let col = cur_row.col_of(self.pos);
+                let col = cur_row.col_of(&self.buffer(), self.pos);
                 self.set_cursor(row, col);
             }
         }
@@ -477,10 +567,27 @@ impl WrappingRenderer {
         canvas: &mut Canvas,
     ) -> Option<Spot<'a>> {
         self.render_margin(pen, &spot, canvas);
-
-        // Bind these values locally to improve readability.
-        let (row, col) = (spot.row, spot.col + self.margin_cols());
         let color = spot.token_pos.color();
+
+        // Characters which do not fit on the current row because of width must wrap
+        // to the next row, which leaves unused space at the end of the current row.
+        // Note that the boundaries of rows must be consistent with [`break_row`].
+        let width = cell_width(c, self.cols);
+        let spot = if c != '\n' && spot.col + width > self.cols {
+            let (row, col) = (spot.row, spot.col + self.margin_cols());
+            canvas.fill_cell_from(row, col, pen.as_text(' ', spot.pos, row, color));
+            let spot = spot.wrap_row();
+            if spot.row < self.rows {
+                self.render_margin(pen, &spot, canvas);
+                spot
+            } else {
+                return None;
+            }
+        } else {
+            spot
+        };
+
+        let (row, col) = (spot.row, spot.col + self.margin_cols());
 
         // Render character.
         let spot = if c == '\n' {
@@ -488,9 +595,9 @@ impl WrappingRenderer {
             canvas.fill_cell_from(row, col + 1, pen.as_text(' ', spot.pos, row, color));
             spot.next_line()
         } else {
-            canvas.set_cell(row, col, pen.as_text(c, spot.pos, row, color));
-            if spot.col + 1 < self.cols {
-                spot.next_col()
+            let width = canvas.set_cell_wide(row, col, pen.as_text(c, spot.pos, row, color));
+            if spot.col + width < self.cols {
+                spot.next_col(width)
             } else {
                 spot.next_row()
             }
@@ -592,10 +699,44 @@ impl WrappingRenderer {
         rows
     }
 
-    /// Updates `cur_row` based on the assumption of underlying changes to the buffer.
-    fn update_cur_row(&mut self) {
+    /// Updates `cur_row` based on the assumption of underlying changes to the buffer,
+    /// returning the number of rows moved up, which is either `0` or `1`.
+    ///
+    /// See [`Row::update`] for an explanation of why the current row could move up.
+    fn update_cur_row(&mut self) -> u32 {
         let cur_row = self.cur_row.update(&self.buffer());
+        let rows = if cur_row.row_pos < self.cur_row.row_pos {
+            1
+        } else {
+            0
+        };
         self.cur_row = cur_row;
+        rows
+    }
+
+    /// Recalculates the current row, top row, and cursor based on the assumption
+    /// that text was inserted or removed at the current row, and that the buffer
+    /// position already reflects the change.
+    fn reflow(&mut self) {
+        // Update current row since change to buffer will alter boundaries for future
+        // navigation.
+        let cursor = self.get_cursor();
+        let up_rows = self.update_cur_row();
+
+        // Find possibly new current row.
+        let row = cursor.row.saturating_sub(up_rows) + self.find_down_cur_row(self.pos);
+
+        // New current row could extend beyond display boundary, so update or find
+        // new top row.
+        let row = if row < self.rows {
+            self.update_top_row();
+            row
+        } else {
+            self.set_top_row(self.rows - 1)
+        };
+        let col = self.cur_row.col_of(&self.buffer(), self.pos);
+        self.snap = None;
+        self.set_cursor(row, col);
     }
 
     /// Updates `top_row` based on the assumption of underlying changes to the buffer.
@@ -703,8 +844,8 @@ impl Renderer for WrappingRenderer {
         // top row of display.
         let (cur_row, row) = self.top_row.down(&self.buffer(), try_row);
         self.cur_row = cur_row;
-        let col = self.cur_row.snap(try_col);
-        self.pos = self.cur_row.pos_of(col);
+        let (pos, col) = self.cur_row.locate(&self.buffer(), try_col);
+        self.pos = pos;
         self.snap = Some(col);
         self.set_cursor(row, col)
     }
@@ -729,7 +870,7 @@ impl Renderer for WrappingRenderer {
         self.cur_row = cur_row;
         let (top_row, row) = self.cur_row.up(&self.buffer(), try_row);
         self.top_row = top_row;
-        let col = self.cur_row.col_of(self.pos);
+        let col = self.cur_row.col_of(&self.buffer(), self.pos);
         self.snap = None;
         self.set_cursor(row, col)
     }
@@ -772,8 +913,8 @@ impl Renderer for WrappingRenderer {
                 cursor.row - rows
             };
             let try_col = self.snap.take().unwrap_or(cursor.col);
-            let col = self.cur_row.snap(try_col);
-            self.pos = self.cur_row.pos_of(col);
+            let (pos, col) = self.cur_row.locate(&self.buffer(), try_col);
+            self.pos = pos;
             self.snap = Some(try_col);
             self.set_cursor(row, col);
         }
@@ -797,8 +938,8 @@ impl Renderer for WrappingRenderer {
                 self.set_top_row(self.rows - 1)
             };
             let try_col = self.snap.take().unwrap_or(cursor.col);
-            let col = self.cur_row.snap(try_col);
-            self.pos = self.cur_row.pos_of(col);
+            let (pos, col) = self.cur_row.locate(&self.buffer(), try_col);
+            self.pos = pos;
             self.snap = Some(try_col);
             self.set_cursor(row, col);
         }
@@ -869,7 +1010,7 @@ impl Renderer for WrappingRenderer {
             self.set_top_row(row)
         };
         self.pos = pos;
-        let col = self.cur_row.col_of(self.pos);
+        let col = self.cur_row.col_of(&self.buffer(), self.pos);
         self.snap = None;
         self.set_cursor(row, col);
     }
@@ -927,38 +1068,12 @@ impl Renderer for WrappingRenderer {
         if len > 0 {
             // Buffer position moves forward.
             self.pos += len;
-
-            // Update current row since insertion will changed boundaries for future
-            // navigation.
-            let cursor = self.get_cursor();
-            self.update_cur_row();
-
-            // Find possibly new current row.
-            let row = cursor.row + self.find_down_cur_row(self.pos);
-
-            // New current row could extend beyond display boundary, so update or
-            // find new top row.
-            let row = if row < self.rows {
-                self.update_top_row();
-                row
-            } else {
-                self.set_top_row(self.rows - 1)
-            };
-            let col = self.cur_row.col_of(self.pos);
-            self.snap = None;
-            self.set_cursor(row, col);
+            self.reflow();
         }
     }
 
     fn remove(&mut self) {
-        // Removal of text requires both current row and top row to be updated since
-        // boundaries may have changed.
-        let cursor = self.get_cursor();
-        self.update_cur_row();
-        self.update_top_row();
-        let col = self.cur_row.col_of(self.pos);
-        self.snap = None;
-        self.set_cursor(cursor.row, col);
+        self.reflow();
     }
 
     fn render(&mut self, tokenizer: &Tokenizer, token_pos: Position, style: &Style) {
@@ -984,5 +1099,96 @@ impl Renderer for WrappingRenderer {
         }
 
         canvas.draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buffer(text: &str) -> Buffer {
+        let mut buf = Buffer::new();
+        buf.insert_str(text);
+        buf
+    }
+
+    fn bounds(row: &Row) -> (usize, usize, u32) {
+        (row.row_pos, row.row_len, row.row_width)
+    }
+
+    #[test]
+    fn wide_char_wraps_to_next_row() {
+        // Widths: a=1 b=1 中=2 文=2 c=1 d=1 \n=1
+        let buf = buffer("ab中文cd\nxy");
+
+        // `文` does not fit on first row, so it wraps leaving unused column.
+        let row0 = Row::find_row(&buf, 0, 5);
+        assert_eq!(bounds(&row0), (0, 3, 4));
+        let row1 = Row::find_row(&buf, 3, 5);
+        assert_eq!(bounds(&row1), (3, 4, 5));
+        assert_eq!(bounds(&Row::find_row(&buf, 6, 5)), (3, 4, 5));
+
+        // Navigation must agree with finding rows.
+        let next = row0.next(&buf).unwrap();
+        assert_eq!(bounds(&next), bounds(&row1));
+        let prev = row1.prev(&buf).unwrap();
+        assert_eq!(bounds(&prev), bounds(&row0));
+        let row2 = row1.next(&buf).unwrap();
+        assert_eq!(bounds(&row2), (7, 2, 2));
+        assert_eq!(row2.line, 1);
+        assert!(row2.is_bottom());
+        let prev = row2.prev(&buf).unwrap();
+        assert_eq!(bounds(&prev), bounds(&row1));
+    }
+
+    #[test]
+    fn columns_of_wide_chars() {
+        let buf = buffer("ab中文cd\nxy");
+        let row0 = Row::find_row(&buf, 0, 5);
+        let row1 = Row::find_row(&buf, 3, 5);
+
+        assert_eq!(row0.col_of(&buf, 2), 2);
+        assert_eq!(row1.col_of(&buf, 3), 0);
+        assert_eq!(row1.col_of(&buf, 4), 2);
+
+        // Right half of wide character snaps to its left half.
+        assert_eq!(row1.locate(&buf, 0), (3, 0));
+        assert_eq!(row1.locate(&buf, 1), (3, 0));
+        assert_eq!(row1.locate(&buf, 2), (4, 2));
+
+        // Columns beyond end of row snap to last character, which is `\n`.
+        assert_eq!(row1.locate(&buf, 99), (6, 4));
+
+        // Unused column at end of wrapped row snaps to last character.
+        assert_eq!(row0.locate(&buf, 4), (2, 2));
+    }
+
+    #[test]
+    fn full_bottom_row_followed_by_empty_row() {
+        let buf = buffer("ab中");
+        let row0 = Row::find_row(&buf, 0, 4);
+        assert_eq!(bounds(&row0), (0, 3, 4));
+        assert!(!row0.is_bottom());
+
+        let row1 = row0.next(&buf).unwrap();
+        assert_eq!(bounds(&row1), (3, 0, 0));
+        assert!(row1.is_bottom());
+        assert_eq!(bounds(&Row::find_row(&buf, 3, 4)), (3, 0, 0));
+        assert_eq!(bounds(&row1.prev(&buf).unwrap()), (0, 3, 4));
+    }
+
+    #[test]
+    fn update_moves_row_up_when_preceding_row_absorbs_text() {
+        let mut buf = buffer("abcd中e");
+        let row1 = Row::find_row(&buf, 4, 5);
+        assert_eq!(bounds(&row1), (4, 2, 3));
+
+        // Replacing wide character with narrow character allows it to fit on
+        // preceding row.
+        buf.set_pos(4);
+        buf.remove(1);
+        buf.insert_char('x');
+        let row = row1.update(&buf);
+        assert_eq!(bounds(&row), (0, 5, 5));
     }
 }

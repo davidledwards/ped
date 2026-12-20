@@ -1,6 +1,6 @@
 [package]
 name = "ped"
-version = "0.43.3"
+version = "0.44.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["David Edwards <david.l.edwards@gmail.com>"]

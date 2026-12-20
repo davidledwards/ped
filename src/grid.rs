@@ -1,6 +1,7 @@
 //! A grid of cells representing characters on a display.
 
 use crate::color::Color;
+use crate::etc;
 use crate::size::{Point, Size};
 
 /// A 2-dimensional array of [`Cell`]s.
@@ -26,6 +27,25 @@ impl Cell {
     /// Unicode `NULL` character and a color whose foreground and background are both
     /// `0`.
     pub const EMPTY: Cell = Cell::new('\0', Color::ZERO);
+
+    /// A sentinel cell occupying the right half of a _wide_ character, i.e. one whose
+    /// display width is `2`.
+    ///
+    /// The noncharacter `U+FFFF` is used because it never appears in valid text, and
+    /// such cells are never written to the terminal.
+    pub const WIDE_CONTINUE: Cell = Cell::new('\u{ffff}', Color::ZERO);
+
+    /// Returns `true` if this cell is the right half of a wide character.
+    #[inline(always)]
+    pub fn is_continue(&self) -> bool {
+        self.value == Self::WIDE_CONTINUE.value
+    }
+
+    /// Returns `true` if this cell contains a wide character.
+    #[inline(always)]
+    pub fn is_wide(&self) -> bool {
+        !self.is_continue() && etc::display_width(self.value) > 1
+    }
 
     /// Creates a new cell from `value` and `color`.
     #[inline(always)]
@@ -91,21 +111,34 @@ impl Grid {
         debug_assert!(self.size.rows == other.size.rows);
         debug_assert!(self.size.cols == other.size.cols);
 
-        self.content
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(i, this_cell)| {
-                let other_cell = other.content[i];
-                if *this_cell != other_cell {
-                    *this_cell = other_cell;
-                    let row = (i as u32) / self.size.cols;
-                    let col = (i as u32) % self.size.cols;
-                    Some((Point::new(row, col), other_cell))
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
+        let cols = self.size.cols as usize;
+        let mut changes = Vec::new();
+        for (i, other_cell) in other.content.iter().enumerate() {
+            let this_cell = self.content[i];
+            let changed = this_cell != *other_cell || {
+                // Even if this cell is unchanged, it must be redrawn if it forms half
+                // of a wide character, either before or after the change, where the
+                // other half did change. Otherwise, the terminal could be left with
+                // a dangling half of a wide character.
+                let col = i % cols;
+                (col > 0
+                    && (this_cell.is_continue() || other_cell.is_continue())
+                    && self.content[i - 1] != other.content[i - 1])
+                    || (col + 1 < cols
+                        && (this_cell.is_wide() || other_cell.is_wide())
+                        && self.content[i + 1] != other.content[i + 1])
+            };
+            if changed {
+                let row = (i / cols) as u32;
+                let col = (i % cols) as u32;
+                changes.push((Point::new(row, col), *other_cell));
+            }
+        }
+
+        // Front grid is now equivalent to other grid, which must happen after all
+        // changes are detected since pairs of cells are inspected.
+        self.content.copy_from_slice(&other.content);
+        changes
     }
 }
 
@@ -183,6 +216,35 @@ mod tests {
         // Verify that grid is empty.
         grid.clear();
         assert_eq!(grid.content, EMPTY_CONTENT);
+    }
+
+    #[test]
+    fn reconcile_wide_pairs() {
+        // Replacing wide character with another wide character only requires lead
+        // cell to change, but both cells are reported.
+        let mut this_grid = Grid::new(GRID_SIZE);
+        this_grid.set_cell(0, 0, Cell::new('中', Color::ZERO));
+        this_grid.set_cell(0, 1, Cell::WIDE_CONTINUE);
+        let mut that_grid = Grid::new(GRID_SIZE);
+        that_grid.set_cell(0, 0, Cell::new('文', Color::ZERO));
+        that_grid.set_cell(0, 1, Cell::WIDE_CONTINUE);
+        let diff = this_grid.reconcile(&that_grid);
+        assert_eq!(diff.len(), 2);
+        assert_eq!(diff[0], (Point::new(0, 0), Cell::new('文', Color::ZERO)));
+        assert_eq!(diff[1], (Point::new(0, 1), Cell::WIDE_CONTINUE));
+        assert_eq!(this_grid.content, that_grid.content);
+
+        // Narrow characters replacing wide character are reported, and neighboring
+        // unchanged narrow character is not.
+        this_grid.set_cell(0, 2, Cell::new('x', Color::ZERO));
+        let mut that_grid = Grid::new(GRID_SIZE);
+        that_grid.set_cell(0, 0, Cell::new('a', Color::ZERO));
+        that_grid.set_cell(0, 1, Cell::new('b', Color::ZERO));
+        that_grid.set_cell(0, 2, Cell::new('x', Color::ZERO));
+        let diff = this_grid.reconcile(&that_grid);
+        assert_eq!(diff.len(), 2);
+        assert_eq!(diff[0].0, Point::new(0, 0));
+        assert_eq!(diff[1].0, Point::new(0, 1));
     }
 
     fn empty_grid() -> Grid {

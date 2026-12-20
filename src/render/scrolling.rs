@@ -60,8 +60,9 @@ pub struct ScrollingRenderer {
     /// Cursor row of the display.
     cur_row: Row,
 
-    /// An offset from the beginning of any given line in the buffer that is used to
-    /// compute the character of the left-most column of the display.
+    /// An offset, in terms of display columns, from the beginning of any given line in
+    /// the buffer that is used to compute the character of the left-most column of the
+    /// display. Note that a wide character may straddle the left-most column.
     ///
     /// In effect, the offset increases as the display scrolls left and decreases when
     /// scrolling right.
@@ -97,10 +98,11 @@ struct Row {
     cols: u32,
 }
 
-// Represents a point on the display and additional state used during the rendering
-// process.
+/// Represents a point on the display and additional state used during the rendering
+/// process.
 struct Spot<'a> {
-    /// An offset representing the leftmost character on any given row.
+    /// An offset, in terms of display columns, representing the leftmost column on
+    /// any given row.
     ///
     /// This value does not change during the rendering process.
     offset: usize,
@@ -108,13 +110,11 @@ struct Spot<'a> {
     /// Current rendering position in the buffer.
     pos: usize,
 
-    /// A position in the buffer representing the leftmost column on the display.
-    start_pos: usize,
-
     /// Current rendering row.
     row: u32,
 
-    /// Current rendering column.
+    /// Current rendering column relative to the beginning of the buffer line, which is
+    /// not necessarily visible.
     col: u32,
 
     /// Current rendering line number, which is `1`-based.
@@ -145,72 +145,83 @@ impl Row {
         }
     }
 
-    /// Returns the buffer position of `col` relative to the starting position of
-    /// the row and the specified display `offset`.
-    #[inline]
-    fn pos_of(&self, offset: usize, col: u32) -> usize {
-        self.line_pos + offset + (col as usize)
-    }
-
     /// Returns the offset and column number of `pos` relative to the starting position
     /// of this row and the specified `offset`.
     ///
     /// If `try_col` is specified, then it tries to satisfy the request, which may also
     /// adjust the resulting offset.
-    fn col_of(&self, offset: usize, pos: usize, try_col: Option<u32>) -> (usize, u32) {
+    fn col_of(
+        &self,
+        buffer: &Buffer,
+        offset: usize,
+        pos: usize,
+        try_col: Option<u32>,
+    ) -> (usize, u32) {
         // Adjust line offset if given `pos` would result in a column number left of
         // left margin.
-        let offset = cmp::min(pos, self.line_pos + offset) - self.line_pos;
-        let col = (pos - (self.line_pos + offset)) as u32;
-        let (offset, col) = if let Some(try_col) = try_col {
+        let width = width_of(buffer, self.line_pos, pos, self.cols);
+        let offset = cmp::min(width as usize, offset);
+        let col = width - offset as u32;
+        let offset = if let Some(try_col) = try_col {
             if try_col <= col {
                 // Request can always be satisfied by simply adjusting the offset.
-                (offset + (col - try_col) as usize, try_col)
+                offset + (col - try_col) as usize
             } else {
                 // Request may be satisfied depending on the amount of available
                 // offset.
-                let n = cmp::min(offset, (try_col - col) as usize);
-                (offset - n, col + n as u32)
+                offset - cmp::min(offset, (try_col - col) as usize)
             }
         } else {
-            (offset, col)
+            offset
         };
 
-        // Snap computed column since it may extend beyond rightmost edge,
-        self.snap(offset, col)
+        // Fit computed column since it may extend beyond rightmost edge.
+        self.fit(offset, width)
     }
 
     /// Returns the buffer position of the right-most column number of this row.
-    #[inline]
+    #[inline(always)]
     fn end_col_pos(&self) -> usize {
         self.line_pos + self.adjusted_len()
     }
 
-    /// Returns possibly different values of `offset` and `col` if `col` extends
-    /// beyond the end of the row or the combination of both would result in a column
-    /// that extends beyond either edge of the display.
-    fn snap(&self, offset: usize, col: u32) -> (usize, u32) {
-        // Calculate length of line exclusive of `\n`. Note that all rows except
-        // the bottom row have line lengths > 0 because such rows always minimally
-        // contain `\n`.
-        let len = self.adjusted_len();
+    /// Returns a tuple containing possibly different values of `offset` and `col`,
+    /// along with the buffer position of the character at the resulting column, if
+    /// `col` extends beyond the end of the row, falls on the right half of a wide
+    /// character, or the combination of both would result in a column that extends
+    /// beyond either edge of the display.
+    fn snap(&self, buffer: &Buffer, offset: usize, col: u32) -> (usize, u32, usize) {
+        // Find character at display column of `col` from beginning of buffer line,
+        // but do not allow value to extend beyond end of line.
+        let (pos, col) = pos_at_col(
+            buffer,
+            self.line_pos,
+            self.end_col_pos(),
+            offset as u32 + col,
+            self.cols,
+        );
+        let (offset, col) = self.fit(offset, col);
+        (offset, col, pos)
+    }
 
-        // Calculate offset of `col` from beginning of buffer line, but do not allow
-        // value to extend beyond end of line.
-        let ofs = cmp::min(offset + (col as usize), len);
-        if ofs < offset {
-            // Snapped column is left of left margin, which can only happen if
-            // line offset of this row is > 0. Adjust line offset such that snapped
-            // column aligns to leftmost edge.
-            (len, 0)
-        } else if ofs < offset + (self.cols as usize) {
-            // Snapped column is visible on current display, so keep the current line
-            // offset to avoid jitter, and modify the snapped column accordingly.
-            (offset, (ofs - offset) as u32)
+    /// Returns possibly different values of `offset` and the resulting column such
+    /// that the character at `col`, relative to the beginning of the buffer line, is
+    /// visible.
+    fn fit(&self, offset: usize, col: u32) -> (usize, u32) {
+        let col_offset = col as usize;
+        if col_offset < offset {
+            // Column is left of left margin, which can only happen if line offset of
+            // this row is > 0. Adjust line offset such that column aligns to leftmost
+            // edge.
+            (col_offset, 0)
+        } else if col_offset < offset + (self.cols as usize) {
+            // Column is visible on current display, so keep the current line offset
+            // to avoid jitter.
+            (offset, (col_offset - offset) as u32)
         } else {
-            // Snapped column is right of right margin, so adjust line offset and
-            // snapped column to align to rightmost edge.
-            (ofs - (self.cols as usize) + 1, self.cols - 1)
+            // Column is right of right margin, so adjust line offset and column to
+            // align to rightmost edge.
+            (col_offset - (self.cols as usize) + 1, self.cols - 1)
         }
     }
 
@@ -321,12 +332,9 @@ impl<'a> Spot<'a> {
         tokenizer: &'a Tokenizer,
         token_pos: Position,
     ) -> Spot<'a> {
-        let offset = renderer.offset;
-        let pos = renderer.top_row.line_pos;
         Spot {
-            offset,
-            pos,
-            start_pos: pos + offset,
+            offset: renderer.offset,
+            pos: renderer.top_row.line_pos,
             row: 0,
             col: 0,
             line: renderer.top_row.line + 1,
@@ -335,20 +343,22 @@ impl<'a> Spot<'a> {
         }
     }
 
-    fn next(mut self) -> Spot<'a> {
+    /// Returns the column of the current character, which is `0` if the character is
+    /// left of the left margin.
+    #[inline(always)]
+    fn col(&self) -> u32 {
+        self.col.saturating_sub(self.offset as u32)
+    }
+
+    fn next(mut self, width: u32) -> Spot<'a> {
         self.pos += 1;
-        self.col = if self.pos > self.start_pos {
-            self.col + 1
-        } else {
-            0
-        };
+        self.col += width;
         self.token_pos = self.tokenizer.forward(self.token_pos, 1);
         self
     }
 
     fn next_line(mut self) -> Spot<'a> {
         self.pos += 1;
-        self.start_pos = self.pos + self.offset;
         self.row += 1;
         self.col = 0;
         self.line += 1;
@@ -398,7 +408,7 @@ impl ScrollingRenderer {
     fn set_cursor(&mut self, row: u32, col: u32) -> Point {
         let cursor = Point::new(row, col);
         self.cursor = Some(cursor);
-        self.loc = Location::new(self.cur_row.line, (self.offset as u32) + cursor.col);
+        self.loc = Location::new(self.cur_row.line, (self.pos - self.cur_row.line_pos) as u32);
         cursor
     }
 
@@ -420,7 +430,7 @@ impl ScrollingRenderer {
                 // is to compare the computed offset to the current offset, as any
                 // change would indicate that cursor would be outside the display
                 // area if the current offset was not adjusted.
-                let (offset, col) = cur_row.col_of(self.offset, self.pos, None);
+                let (offset, col) = cur_row.col_of(&self.buffer(), self.offset, self.pos, None);
                 if offset == self.offset {
                     self.set_cursor(row, col);
                 }
@@ -440,56 +450,65 @@ impl ScrollingRenderer {
         self.render_margin(pen, &spot, canvas);
 
         // Bind these values locally to improve readability.
-        let (row, col) = (spot.row, spot.col + self.margin_cols());
+        let row = spot.row;
+        let margin_cols = self.margin_cols();
+        let cols = self.cols as usize;
         let color = spot.token_pos.color();
+        let width = cell_width(c, self.cols);
+        let (offset, col) = (spot.offset, spot.col);
 
         // Render character.
         let spot = if c == '\n' {
-            let cell = if spot.pos <= spot.start_pos && spot.offset > 0 {
+            let cell = if offset > 0 && col as usize <= offset {
                 // `\n` is either left of or at left margin, so always display gutter
                 // character to indicate text exists left of left margin.
-                Some(pen.as_gutter(Self::GUTTER_LEFT))
-            } else if spot.col < self.cols {
+                Some((0, pen.as_gutter(Self::GUTTER_LEFT)))
+            } else if col as usize - offset < cols {
                 // `\n` is visible on display.
-                Some(pen.as_text(c, spot.pos, row, color))
+                Some((col as usize - offset, pen.as_text(c, spot.pos, row, color)))
             } else {
                 // `\n` is right of right margin, so not visible.
                 None
             };
-            if let Some(cell) = cell {
+            if let Some((col, cell)) = cell {
+                let col = col as u32 + margin_cols;
                 canvas.set_cell(row, col, cell);
                 canvas.fill_cell_from(row, col + 1, pen.as_text(' ', spot.pos, row, color));
             }
             spot.next_line()
         } else {
-            let cell = if spot.pos == spot.start_pos && spot.offset > 0 {
-                // Character is at left margin, but since offset is greater than zero,
-                // this means text exists left of margin, so gutter character replaces
-                // actual character.
-                Some(pen.as_gutter(Self::GUTTER_LEFT))
-            } else if spot.pos >= spot.start_pos {
-                // Character is somewhere right of first column, though not necessarily
-                // visible.
-                if spot.col == self.cols - 1 {
-                    // Character is at right margin which means `\n` must follow,
-                    // therefore gutter character replaces actual character to indicate
-                    // that text exists right of right margin.
-                    Some(pen.as_gutter(Self::GUTTER_RIGHT))
-                } else if spot.col < self.cols {
-                    // Character is visible on display.
-                    Some(pen.as_text(c, spot.pos, row, color))
-                } else {
-                    // Character is right of right margin, so not visible.
-                    None
-                }
-            } else {
+            let end_col = col + width;
+            if end_col as usize <= offset {
                 // Character is left of left margin, so not visible.
-                None
-            };
-            if let Some(cell) = cell {
-                canvas.set_cell(row, col, cell);
+            } else if offset > 0 && col as usize <= offset {
+                // Character is at left margin, or straddles it if wide, but since
+                // offset is greater than zero, this means text exists left of margin,
+                // so gutter character replaces actual character.
+                canvas.set_cell(row, margin_cols, pen.as_gutter(Self::GUTTER_LEFT));
+                if end_col as usize > offset + 1 && cols > 1 {
+                    // Right half of wide character is also hidden.
+                    canvas.set_cell(row, margin_cols + 1, pen.as_text(' ', spot.pos, row, color));
+                }
+            } else if col as usize >= offset + cols {
+                // Character is right of right margin, so not visible.
+            } else {
+                let col = (col - offset as u32) + margin_cols;
+                if end_col as usize >= offset + cols {
+                    // Character reaches right margin which means text exists right of
+                    // right margin, or `\n` must follow, therefore gutter character
+                    // replaces actual character. Any portion of a wide character left
+                    // of the right margin is blanked out.
+                    let gutter_col = self.cols - 1 + margin_cols;
+                    if col < gutter_col {
+                        canvas.set_cell(row, col, pen.as_text(' ', spot.pos, row, color));
+                    }
+                    canvas.set_cell(row, gutter_col, pen.as_gutter(Self::GUTTER_RIGHT));
+                } else {
+                    // Character is visible on display.
+                    canvas.set_cell_wide(row, col, pen.as_text(c, spot.pos, row, color));
+                }
             }
-            spot.next()
+            spot.next(width)
         };
         if spot.row < self.rows {
             Some(spot)
@@ -506,16 +525,16 @@ impl ScrollingRenderer {
         self.render_margin(pen, &spot, canvas);
 
         // Bind these values locally to improve readability.
-        let (row, col) = (spot.row, spot.col + self.margin_cols());
+        let (row, col) = (spot.row, spot.col() + self.margin_cols());
         let color = spot.token_pos.color();
 
         // This is an edge case not handled by `render_cell` because reaching bottom
         // of buffer terminates the iteration before remainder of the row can be
         // rendered.
-        if spot.col < self.cols {
+        if spot.col() < self.cols {
             // Display gutter if text exists left of left margin and there is no
             // text visible on row.
-            let fill_col = if spot.offset > 0 && spot.col == 0 {
+            let fill_col = if spot.offset > 0 && spot.col as usize <= spot.offset {
                 canvas.set_cell(row, col, pen.as_gutter(Self::GUTTER_LEFT));
                 col + 1
             } else {
@@ -541,7 +560,7 @@ impl ScrollingRenderer {
     /// Renders the margin if line numbering is enabled and the rendering context is
     /// on the first column of any row.
     fn render_margin(&self, pen: &Pen, spot: &Spot, canvas: &mut Canvas) {
-        if spot.col == 0 && self.margin_enabled {
+        if spot.col() == 0 && self.margin_enabled {
             if spot.line < LINE_LIMIT {
                 let s = format_line(spot.line);
                 for (col, c) in s.char_indices() {
@@ -713,9 +732,9 @@ impl Renderer for ScrollingRenderer {
         // top row of display.
         let (cur_row, row) = self.top_row.down(&self.buffer(), try_row);
         self.cur_row = cur_row;
-        let (offset, col) = self.cur_row.snap(self.offset, try_col);
+        let (offset, col, pos) = self.cur_row.snap(&self.buffer(), self.offset, try_col);
         self.offset = offset;
-        self.pos = self.cur_row.pos_of(self.offset, col);
+        self.pos = pos;
         self.snap = Some((self.offset, col));
         self.set_cursor(row, col)
     }
@@ -747,7 +766,9 @@ impl Renderer for ScrollingRenderer {
         self.cur_row = cur_row;
         let (top_row, row) = self.cur_row.up(&self.buffer(), try_row);
         self.top_row = top_row;
-        let (offset, col) = self.cur_row.col_of(self.offset, self.pos, try_col);
+        let (offset, col) = self
+            .cur_row
+            .col_of(&self.buffer(), self.offset, self.pos, try_col);
         self.snap = None;
         self.offset = offset;
         self.set_cursor(row, col)
@@ -791,9 +812,9 @@ impl Renderer for ScrollingRenderer {
                 cursor.row - rows
             };
             let (try_offset, try_col) = self.snap.take().unwrap_or((self.offset, cursor.col));
-            let (offset, col) = self.cur_row.snap(try_offset, try_col);
+            let (offset, col, pos) = self.cur_row.snap(&self.buffer(), try_offset, try_col);
             self.offset = offset;
-            self.pos = self.cur_row.pos_of(self.offset, col);
+            self.pos = pos;
             self.snap = Some((try_offset, try_col));
             self.set_cursor(row, col);
         }
@@ -817,9 +838,9 @@ impl Renderer for ScrollingRenderer {
                 self.set_top_row(self.rows - 1)
             };
             let (try_offset, try_col) = self.snap.take().unwrap_or((self.offset, cursor.col));
-            let (offset, col) = self.cur_row.snap(try_offset, try_col);
+            let (offset, col, pos) = self.cur_row.snap(&self.buffer(), try_offset, try_col);
             self.offset = offset;
-            self.pos = self.cur_row.pos_of(self.offset, col);
+            self.pos = pos;
             self.snap = Some((try_offset, try_col));
             self.set_cursor(row, col);
         }
@@ -897,7 +918,9 @@ impl Renderer for ScrollingRenderer {
             Justify::Col(col) => Some(col),
         };
         self.pos = pos;
-        let (offset, col) = self.cur_row.col_of(self.offset, self.pos, try_col);
+        let (offset, col) = self
+            .cur_row
+            .col_of(&self.buffer(), self.offset, self.pos, try_col);
         self.offset = offset;
         self.snap = None;
         self.set_cursor(row, col);
@@ -1003,7 +1026,9 @@ impl Renderer for ScrollingRenderer {
             } else {
                 self.set_top_row(self.rows - 1)
             };
-            let (offset, col) = self.cur_row.col_of(self.offset, self.pos, None);
+            let (offset, col) = self
+                .cur_row
+                .col_of(&self.buffer(), self.offset, self.pos, None);
             self.offset = offset;
             self.snap = None;
             self.set_cursor(row, col);
@@ -1016,7 +1041,9 @@ impl Renderer for ScrollingRenderer {
         let cursor = self.get_cursor();
         self.update_cur_row();
         self.update_top_row();
-        let (offset, col) = self.cur_row.col_of(self.offset, self.pos, None);
+        let (offset, col) = self
+            .cur_row
+            .col_of(&self.buffer(), self.offset, self.pos, None);
         self.offset = offset;
         self.snap = None;
         self.set_cursor(cursor.row, col);
@@ -1045,5 +1072,48 @@ impl Renderer for ScrollingRenderer {
         }
 
         canvas.draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buffer(text: &str) -> Buffer {
+        let mut buf = Buffer::new();
+        buf.insert_str(text);
+        buf
+    }
+
+    #[test]
+    fn columns_of_wide_chars() {
+        // Display columns: a=0 中=1..2 文=3..4 b=5 \n=6
+        let buf = buffer("a中文b\n");
+        let row = Row::find_row(&buf, 0, 4);
+
+        assert_eq!(row.col_of(&buf, 0, 2, None), (0, 3));
+
+        // Character right of right margin adjusts offset so that it aligns to
+        // rightmost edge.
+        assert_eq!(row.col_of(&buf, 0, 3, None), (2, 3));
+
+        // Character left of left margin adjusts offset to align to leftmost edge.
+        assert_eq!(row.col_of(&buf, 4, 1, None), (1, 0));
+    }
+
+    #[test]
+    fn snap_to_wide_chars() {
+        let buf = buffer("a中文b\n");
+        let row = Row::find_row(&buf, 0, 4);
+
+        // Right half of wide character snaps to left half.
+        assert_eq!(row.snap(&buf, 0, 2), (0, 1, 1));
+        assert_eq!(row.snap(&buf, 0, 1), (0, 1, 1));
+
+        // Offset landing on right half of wide character moves left of margin.
+        assert_eq!(row.snap(&buf, 2, 0), (1, 0, 1));
+
+        // Column beyond end of line snaps to `\n`.
+        assert_eq!(row.snap(&buf, 4, 3), (4, 2, 4));
     }
 }

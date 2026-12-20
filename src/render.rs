@@ -57,6 +57,7 @@ mod wrapping;
 
 use crate::buffer::{Buffer, BufferRef};
 use crate::config::ConfigurationRef;
+use crate::etc;
 use crate::nav::{self, Location};
 use crate::render::scrolling::ScrollingRenderer;
 use crate::render::wrapping::WrappingRenderer;
@@ -64,6 +65,7 @@ use crate::size::{Point, Size};
 use crate::style::Style;
 use crate::token::{Position, Tokenizer};
 use crate::window::WindowRef;
+use std::cmp;
 
 /// A trait that all rendering engines are required to implement.
 pub trait Renderer {
@@ -287,7 +289,8 @@ trait Rowable: Copy + Clone {
     /// of the line occupied by the cursor.
     fn line(&self) -> (usize, usize);
 
-    /// Returns the adjusted length of the row.
+    /// Returns the adjusted length of the row in terms of _characters_, not display
+    /// columns.
     ///
     /// If the row is terminated by `\n`, then the adjusted length must be one less
     /// than the actual length.
@@ -422,6 +425,56 @@ fn find_line_bounds(buffer: &Buffer, pos: usize) -> (usize, usize, bool) {
     let line_pos = nav::find_start_line(buffer, pos);
     let (next_pos, is_bottom) = nav::find_next_line(buffer, pos);
     (line_pos, next_pos, is_bottom)
+}
+
+/// Returns the number of display columns occupied by `c`, though never more than `cols`.
+///
+/// Bounding the width by `cols` ensures progress is always made when rendering on
+/// pathologically narrow displays that cannot accommodate wide characters.
+#[inline(always)]
+fn cell_width(c: char, cols: u32) -> u32 {
+    cmp::min(etc::display_width(c), cmp::max(cols, 1))
+}
+
+/// Returns the number of display columns occupied by characters in `buffer` in the
+/// range [`from_pos`, `to_pos`).
+#[inline(always)]
+fn width_of(buffer: &Buffer, from_pos: usize, to_pos: usize, cols: u32) -> u32 {
+    buffer
+        .forward(from_pos)
+        .take(to_pos - from_pos)
+        .map(|c| cell_width(c, cols))
+        .sum()
+}
+
+/// Returns a pair, relative to characters in `buffer` starting at `from_pos` and not
+/// extending beyond `to_pos`, containing the buffer position of the character that
+/// covers display column `col` and the display column of that character.
+///
+/// The resulting column may be less than `col` if `col` falls on the right half of a
+/// wide character, in which case the position of the wide character is returned.
+///
+/// If `col` extends beyond `to_pos`, then `to_pos` and its corresponding column are
+/// returned.
+fn pos_at_col(
+    buffer: &Buffer,
+    from_pos: usize,
+    to_pos: usize,
+    col: u32,
+    cols: u32,
+) -> (usize, u32) {
+    let mut pos = from_pos;
+    let mut c_col = 0;
+    for c in buffer.forward(from_pos).take(to_pos - from_pos) {
+        let width = cell_width(c, cols);
+        if c_col + width > col {
+            break;
+        } else {
+            pos += 1;
+            c_col += width;
+        }
+    }
+    (pos, c_col)
 }
 
 /// Number of columns allocated to the margin.

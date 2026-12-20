@@ -10,6 +10,7 @@
 //! used to generate the terminal output.
 
 use crate::color::Color;
+use crate::etc;
 use crate::grid::{Cell, Grid};
 use crate::size::{Point, Size};
 use crate::writer::Writer;
@@ -77,6 +78,28 @@ impl Canvas {
         debug_assert!(row < self.size.rows);
         debug_assert!(col < self.size.cols);
         self.back.set_cell(row, col, cell);
+    }
+
+    /// Sets the cell at (`row`, `col`) to the value `cell`, and if `cell` contains
+    /// a wide character, also sets the cell at (`row`, `col + 1`) to [`Cell::WIDE_CONT`],
+    /// returning the number of cells occupied.
+    ///
+    /// If a wide character does not fit on the row, which should only happen on
+    /// pathologically narrow displays, a blank is written instead.
+    pub fn set_cell_wide(&mut self, row: u32, col: u32, cell: Cell) -> u32 {
+        if cell.is_wide() {
+            if col + 1 >= self.size.cols {
+                self.set_cell(row, col, Cell::new(' ', cell.color));
+                1
+            } else {
+                self.set_cell(row, col, cell);
+                self.set_cell(row, col + 1, Cell::WIDE_CONTINUE);
+                2
+            }
+        } else {
+            self.set_cell(row, col, cell);
+            1
+        }
     }
 
     /// Sets the cell at (`row`, `col`) to the value `c` using `color`.
@@ -176,8 +199,12 @@ impl Canvas {
             let mut hint = None;
             self.writer.hide_cursor();
             for (p, cell) in changes {
-                self.draw_cell(p, cell, hint);
-                hint = Some((p, cell));
+                // Right half of wide character is never written since the terminal
+                // already advanced past it when the left half was written.
+                if !cell.is_continue() {
+                    self.draw_cell(p, cell, hint);
+                    hint = Some((p, cell));
+                }
             }
             self.writer.show_cursor().send();
         }
@@ -196,7 +223,10 @@ impl Canvas {
     fn draw_cell(&mut self, p: Point, cell: Cell, hint: Option<(Point, Cell)>) {
         match hint {
             Some((prev_p, prev_cell)) => {
-                if !p.follows(prev_p) {
+                // Terminal cursor advances by width of previous character, which
+                // could be more than one cell.
+                let width = etc::display_width(prev_cell.value);
+                if p.row != prev_p.row || p.col != prev_p.col + width {
                     self.writer.set_cursor(p);
                 }
                 match (

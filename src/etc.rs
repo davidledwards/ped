@@ -27,6 +27,19 @@ pub fn char_width(c: char) -> usize {
     c.width().unwrap_or(0)
 }
 
+/// Returns the number of terminal cells occupied by `c` when rendered on the display.
+///
+/// Unlike [`char_width`], this function never returns `0`, since `\n`, `\t`, and other
+/// zero-width characters are rendered using substitute characters that occupy a single
+/// cell.
+#[inline(always)]
+pub fn display_width(c: char) -> u32 {
+    match c {
+        '\n' | '\t' => 1,
+        c => char_width(c).max(1) as u32,
+    }
+}
+
 /// Returns the byte offset in `buf` corresponding to the `pos`-th character, which is
 /// guaranteed to be aligned to a UTF-8 code point boundary in `buf`.
 ///

@@ -181,6 +181,10 @@ impl<'a> Pen<'a> {
     }
 
     /// Possibly converts `c` to an alternate display character.
+    ///
+    /// Note that the rendering engines assume all substitute characters, including
+    /// gutter characters, occupy a single cell on the display, which is consistent
+    /// with [`etc::display_width`].
     #[inline]
     fn convert_char(&self, c: char) -> char {
         match c {

@@ -2,7 +2,13 @@
 
 This file contains relevant information for each release. Please refer to the commit history for more details.
 
-### [0.43.2](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
+### [0.44.0](https://github.com/davidledwards/ped/tree/v0.44.0) | `2026-12-??`
+
+#### Added
+
+- Correct display of wide Unicode characters that occupy two columns.
+
+### [0.43.3](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
 
 #### Fixed
 

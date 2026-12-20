@@ -5,12 +5,12 @@
 //! terminal size changes via signal handlers.
 
 use crate::error::{Error, Result};
-use libc::{c_int, c_void, sigaction, sighandler_t, siginfo_t, termios, winsize};
 use libc::{SA_SIGINFO, SIGWINCH, STDIN_FILENO, STDOUT_FILENO, TCSADRAIN, TIOCGWINSZ, VMIN, VTIME};
+use libc::{c_int, c_void, sigaction, sighandler_t, siginfo_t, termios, winsize};
 use std::mem::MaybeUninit;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Puts the terminal into raw mode.
 ///
@@ -55,11 +55,7 @@ pub fn size_changed() -> bool {
 }
 
 fn check_err(err: c_int) -> Result<()> {
-    if err < 0 {
-        Err(Error::os())
-    } else {
-        Ok(())
-    }
+    if err < 0 { Err(Error::os()) } else { Ok(()) }
 }
 
 /// Ensures that default terminal configuration is captured at most once.
