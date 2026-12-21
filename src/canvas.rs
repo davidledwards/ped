@@ -184,12 +184,6 @@ impl Canvas {
         self.writer.send();
     }
 
-    /// Hides the cursor.
-    pub fn hide_cursor(&mut self) {
-        self.writer.hide_cursor();
-        self.writer.send();
-    }
-
     /// Draw pending canvas modifications.
     pub fn draw(&mut self) {
         // Determine which cells changed in back grid, if any, which then results in
@@ -197,7 +191,6 @@ impl Canvas {
         let changes = self.front.reconcile(&self.back);
         if changes.len() > 0 {
             let mut hint = None;
-            self.writer.hide_cursor();
             for (p, cell) in changes {
                 // Right half of wide character is never written since the terminal
                 // already advanced past it when the left half was written.
@@ -206,7 +199,7 @@ impl Canvas {
                     hint = Some((p, cell));
                 }
             }
-            self.writer.show_cursor().send();
+            self.writer.send();
         }
     }
 

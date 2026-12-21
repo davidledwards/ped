@@ -6,7 +6,11 @@ This file contains relevant information for each release. Please refer to the co
 
 #### Added
 
-- Correct display of wide Unicode characters that occupy two columns.
+- Correctly display wide Unicode characters that occupy two columns.
+
+#### Fixed
+
+- Eliminated cursor flickering under certain conditions.
 
 ### [0.43.3](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
 

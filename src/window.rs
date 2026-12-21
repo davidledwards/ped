@@ -419,6 +419,10 @@ impl Window {
         Rc::new(RefCell::new(self))
     }
 
+    pub fn set_cursor(&mut self, cursor: Point) {
+        self.canvas.borrow_mut().set_cursor(cursor);
+    }
+
     pub fn draw(&mut self) {
         self.banner.borrow_mut().draw();
     }

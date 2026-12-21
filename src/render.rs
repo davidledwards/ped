@@ -125,8 +125,9 @@ pub trait Renderer {
     /// restrictions.
     fn align_cursor(&mut self, align: Align, justify: Justify) -> Point;
 
-    /// Either _shows_ or _hides_ the cursor depending on the visbility of the cursor.
-    fn show_cursor(&mut self);
+    /// Either _shows_ or _hides_ the cursor on the terminal depending on its visible
+    /// state.
+    fn claim_cursor(&mut self);
 
     /// Tries to move the cursor _up_ by the specified number of `try_rows`,
     /// returning the actual number of rows moved.

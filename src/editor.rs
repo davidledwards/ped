@@ -519,16 +519,17 @@ impl Editor {
         self.align_syntax();
     }
 
+    /// Either _shows_ or _hides_ the cursor on the terminal depending on its visible
+    /// state.
+    pub fn claim_cursor(&mut self) {
+        self.rendering.claim_cursor();
+    }
+
     /// Draws the canvas and banner regardless of whether any updates have occurred.
     pub fn draw(&mut self) {
         self.window.borrow().canvas.borrow_mut().clear();
         self.show_banner();
         self.render();
-    }
-
-    /// Makes the cursor visible.
-    pub fn show_cursor(&mut self) {
-        self.rendering.show_cursor();
     }
 
     /// Tries to move the cursor _backward_ from the current buffer position by `len`

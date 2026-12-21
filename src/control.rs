@@ -24,6 +24,7 @@ use crate::sys::{self, AsString};
 use crate::term;
 use crate::user::Question;
 use crate::workspace::{Placement, Workspace};
+use crate::writer;
 use std::time::Instant;
 
 /// The primary control point for coordinating user interaction and editing operations.
@@ -125,22 +126,26 @@ impl Controller {
     /// quit.
     pub fn run(&mut self) {
         self.set_echo(self.welcome());
-        self.show_cursor();
+        self.claim_cursor();
         loop {
             if let Some(op) = self.run_op.take() {
+                writer::hide_cursor();
                 if let Step::Quit = self.process_op(&op) {
                     break;
                 } else {
-                    self.show_cursor();
+                    self.claim_cursor();
                 }
             } else {
                 let key = self.keyboard.read().unwrap_or(Key::None);
                 if key == Key::None {
                     self.process_background();
-                } else if let Step::Quit = self.process_key(key) {
-                    break;
                 } else {
-                    self.show_cursor();
+                    writer::hide_cursor();
+                    if let Step::Quit = self.process_key(key) {
+                        break;
+                    } else {
+                        self.claim_cursor();
+                    }
                 }
             }
         }
@@ -157,9 +162,10 @@ impl Controller {
         }
     }
 
-    fn show_cursor(&mut self) {
-        if self.question.is_none() {
-            self.env.get_active_editor().borrow_mut().show_cursor();
+    fn claim_cursor(&mut self) {
+        match self.question {
+            Some(_) => self.input.claim_cursor(),
+            None => self.env.get_active_editor().borrow_mut().claim_cursor(),
         }
     }
 
@@ -244,7 +250,6 @@ impl Controller {
             action
         } else if let Some(mut scroll_fn) = Self::possible_scroll(&key) {
             scroll_fn(&mut self.env);
-            self.input.show_cursor();
             None
         } else {
             match self.input.process_key(&key) {
@@ -253,7 +258,6 @@ impl Controller {
                     if let Some(hint) = question.react(&mut self.env, &value, &key) {
                         self.input.set_hint(hint);
                     }
-                    self.input.show_cursor();
                     None
                 }
                 Directive::Ignore => None,
@@ -280,29 +284,41 @@ impl Controller {
         Step::Continue
     }
 
-    fn process_background(&mut self) -> Step {
-        self.term_changed = if term::size_changed() {
+    fn process_background(&mut self) {
+        if term::size_changed() {
             // Restart clock when terminal size change detected.
-            Some(Instant::now())
+            self.term_changed = Some(Instant::now());
         } else if let Some(time) = self.term_changed.take() {
             // Defer resizing workspace for short period of time since human movement,
             // in practice, could generate rapid series of change events.
             if time.elapsed().as_millis() > Self::TERM_CHANGE_DELAY {
-                self.resize();
-                None
+                writer::hide_cursor();
+                self.env.resize();
+                if self.last_echo.is_some() {
+                    self.echo.resize();
+                } else if self.question.is_some() {
+                    self.input.resize();
+                }
+                self.claim_cursor();
             } else {
-                Some(time)
+                self.term_changed = Some(time);
             }
         } else {
             // Tokenize editor contents when nothing else to do.
-            let mut editor = self.env.get_active_editor().borrow_mut();
-            if editor.tokenize() {
-                editor.render();
-                editor.show_cursor();
+            let tokenized = {
+                let mut editor = self.env.get_active_editor().borrow_mut();
+                if editor.tokenize() {
+                    writer::hide_cursor();
+                    editor.render();
+                    true
+                } else {
+                    false
+                }
+            };
+            if tokenized {
+                self.claim_cursor();
             }
-            None
         };
-        Step::Continue
     }
 
     /// An efficient means of detecting the very common case of a single character,
@@ -352,17 +368,6 @@ impl Controller {
     fn redraw(&mut self) {
         self.env.redraw();
         self.clear_echo();
-        self.show_cursor();
-    }
-
-    fn resize(&mut self) {
-        self.env.resize();
-        if self.last_echo.is_some() {
-            self.echo.resize();
-        } else if self.question.is_some() {
-            self.input.resize();
-        }
-        self.show_cursor();
     }
 
     fn clear_keys(&mut self) -> bool {

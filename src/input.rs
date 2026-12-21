@@ -13,7 +13,7 @@ use crate::key::*;
 use crate::size::{Point, Size};
 use crate::user::{self, Completer, Question, Suggest};
 use crate::workspace::WorkspaceRef;
-use crate::writer::Writer;
+use crate::writer::{self, Writer};
 use std::cmp;
 
 pub struct InputEditor {
@@ -147,9 +147,10 @@ impl InputEditor {
         }
     }
 
-    /// Shows the cursor.
-    pub fn show_cursor(&mut self) {
+    /// Shows the cursor on the terminal.
+    pub fn claim_cursor(&mut self) {
         self.canvas.set_cursor(Point::new(0, self.cursor));
+        writer::show_cursor();
     }
 
     /// Resizes the input editor by reprobing the associated workspace.
@@ -434,6 +435,6 @@ impl InputEditor {
 
         // Send pending changes to canvas and set new cursor position.
         self.canvas.draw();
-        self.show_cursor();
+        self.claim_cursor();
     }
 }

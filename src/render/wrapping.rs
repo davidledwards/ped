@@ -26,6 +26,7 @@ use crate::canvas::Canvas;
 use crate::nav;
 use crate::style::Pen;
 use crate::window::Window;
+use crate::writer;
 use std::cell::Ref;
 use std::cmp;
 
@@ -875,7 +876,7 @@ impl Renderer for WrappingRenderer {
         self.set_cursor(row, col)
     }
 
-    fn show_cursor(&mut self) {
+    fn claim_cursor(&mut self) {
         match self.cursor {
             Some(cursor) => {
                 let cursor = if self.margin_enabled {
@@ -883,10 +884,11 @@ impl Renderer for WrappingRenderer {
                 } else {
                     cursor
                 };
-                self.window.borrow().canvas.borrow_mut().set_cursor(cursor);
+                self.window.borrow_mut().set_cursor(cursor);
+                writer::show_cursor();
             }
             None => {
-                self.window.borrow().canvas.borrow_mut().hide_cursor();
+                writer::hide_cursor();
             }
         }
     }

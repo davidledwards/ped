@@ -11,6 +11,25 @@ pub struct Writer {
     out: String,
 }
 
+/// Writes `text` directly to the terminal and flushes the output stream.
+pub fn write(text: &str) {
+    let mut stdout = io::stdout();
+    let _ = write!(stdout, "{text}");
+    let _ = stdout.flush();
+}
+
+/// Sets the cursor to a _visible_ state.
+#[inline(always)]
+pub fn show_cursor() {
+    write(ansi::show_cursor());
+}
+
+/// Sets the cursor to an _invisible_ state.
+#[inline(always)]
+pub fn hide_cursor() {
+    write(ansi::hide_cursor());
+}
+
 impl Writer {
     /// Creates a writer with `origin` as its reference point for cursor operations.
     pub fn new(origin: Point) -> Writer {
@@ -31,9 +50,7 @@ impl Writer {
     /// Sends buffered changes to standard output.
     pub fn send(&mut self) {
         if self.out.len() > 0 {
-            let mut stdout = io::stdout();
-            let _ = write!(stdout, "{}", self.out);
-            let _ = stdout.flush();
+            write(&self.out);
             self.out.clear();
         }
     }
@@ -45,16 +62,6 @@ impl Writer {
     pub fn set_cursor(&mut self, cursor: Point) -> &mut Writer {
         self.out
             .push_str(ansi::set_cursor(self.origin + cursor).as_str());
-        self
-    }
-
-    pub fn show_cursor(&mut self) -> &mut Writer {
-        self.out.push_str(ansi::show_cursor());
-        self
-    }
-
-    pub fn hide_cursor(&mut self) -> &mut Writer {
-        self.out.push_str(ansi::hide_cursor());
         self
     }
 
