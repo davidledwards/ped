@@ -9,8 +9,11 @@
 
 use crate::canvas::Canvas;
 use crate::color::Color;
+use crate::etc;
+use crate::grid::Cell;
 use crate::key::*;
 use crate::size::{Point, Size};
+use crate::style;
 use crate::user::{self, Completer, Question, Suggest};
 use crate::workspace::WorkspaceRef;
 use crate::writer::{self, Writer};
@@ -58,8 +61,14 @@ pub struct InputEditor {
     /// The current index position in `input` corresponding to [`cursor`](Self::cursor).
     pos: usize,
 
-    /// The position of the cursor on the visible canvas, values of which must be in
-    /// the range [`0`, `input_cols`).
+    /// The index position in `input` of the first character visible on the canvas.
+    start: usize,
+
+    /// The position of the cursor on the visible canvas in terms of display columns,
+    /// values of which must be in the range [`0`, `input_cols`).
+    ///
+    /// This value is always derived from `start` and `pos` using
+    /// [`reframe`](Self::reframe).
     cursor: u32,
 
     /// An optional _hint_ that is appended to the user-provided portion of `input`.
@@ -106,6 +115,7 @@ impl InputEditor {
             input: Vec::new(),
             len: 0,
             pos: 0,
+            start: 0,
             cursor: 0,
             hint: None,
         }
@@ -156,7 +166,7 @@ impl InputEditor {
     /// Resizes the input editor by reprobing the associated workspace.
     pub fn resize(&mut self) {
         self.set_sizes();
-        self.cursor = self.clamp_cursor(self.cursor);
+        self.reframe();
         self.draw();
     }
 
@@ -178,8 +188,8 @@ impl InputEditor {
                 self.input.insert(self.pos, c);
                 self.len += 1;
                 self.pos += 1;
-                self.cursor = self.clamp_cursor(self.cursor + 1);
                 self.evaluate();
+                self.reframe();
                 self.draw_input();
             }
             DEL => {
@@ -188,8 +198,8 @@ impl InputEditor {
                     self.len -= 1;
                     self.pos -= 1;
                     self.input.remove(self.pos);
-                    self.cursor = self.cursor.saturating_sub(1);
                     self.evaluate();
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -199,6 +209,7 @@ impl InputEditor {
                     self.input.remove(self.pos);
                     self.len -= 1;
                     self.evaluate();
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -208,8 +219,9 @@ impl InputEditor {
                     self.input.drain(0..self.pos);
                     self.len -= self.pos;
                     self.pos = 0;
-                    self.cursor = 0;
+                    self.start = 0;
                     self.evaluate();
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -219,6 +231,7 @@ impl InputEditor {
                     self.input.drain(self.pos..self.len);
                     self.len = self.pos;
                     self.evaluate();
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -226,7 +239,7 @@ impl InputEditor {
                 // Move cursor forward.
                 if self.pos < self.len {
                     self.pos += 1;
-                    self.cursor = self.clamp_cursor(self.cursor + 1);
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -234,7 +247,7 @@ impl InputEditor {
                 // Move cursor backward.
                 if self.pos > 0 {
                     self.pos -= 1;
-                    self.cursor = self.cursor.saturating_sub(1);
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -242,7 +255,8 @@ impl InputEditor {
                 // Move cursor to start of line.
                 if self.pos > 0 {
                     self.pos = 0;
-                    self.cursor = 0;
+                    self.start = 0;
+                    self.reframe();
                     self.draw_input();
                 }
             }
@@ -250,16 +264,18 @@ impl InputEditor {
                 // Move cursor to end of line.
                 if self.pos < self.len {
                     self.pos = self.len;
-                    self.cursor = self.clamp_cursor(self.pos as u32);
+                    self.reframe();
                     self.draw_input();
                 }
             }
             TAB => {
                 self.suggest(Suggest::Forward);
+                self.reframe();
                 self.draw_input();
             }
             SHIFT_TAB => {
                 self.suggest(Suggest::Backward);
+                self.reframe();
                 self.draw_input();
             }
             CTRL_M => {
@@ -332,12 +348,37 @@ impl InputEditor {
         }
         self.len = self.input.len();
         self.pos = self.len;
-        self.cursor = self.clamp_cursor(self.pos as u32);
+        self.start = 0;
+        self.reframe();
     }
 
-    /// Returns a clamped value of `cursor` bounded by the size of the input area.
-    fn clamp_cursor(&self, cursor: u32) -> u32 {
-        cmp::min(cursor, self.input_cols.saturating_sub(1))
+    /// Recalculates `start` and `cursor` such that the character at `pos` is visible
+    /// on the canvas.
+    fn reframe(&mut self) {
+        (self.start, self.cursor) = Self::frame(&self.input, self.start, self.pos, self.input_cols);
+    }
+
+    /// Returns a pair containing a possibly revised value of `start`, which is the
+    /// index of the first visible character in `input`, and the display column of
+    /// `pos` relative to `start`, such that the character at `pos` is entirely
+    /// visible within `cols` display columns.
+    ///
+    /// The visible area only shifts when `pos` would otherwise appear left of or
+    /// right of the visible area.
+    fn frame(input: &[char], start: usize, pos: usize, cols: u32) -> (usize, u32) {
+        let mut start = cmp::min(start, pos);
+        let mut width = input[start..pos]
+            .iter()
+            .map(|c| etc::display_width(*c))
+            .sum::<u32>();
+
+        // Cursor at end of input still requires a single column.
+        let need = input.get(pos).map(|c| etc::display_width(*c)).unwrap_or(1);
+        while width + need > cols && start < pos {
+            width -= etc::display_width(input[start]);
+            start += 1;
+        }
+        (start, width)
     }
 
     /// Sets column sizes for the _prompt_ and _input_ areas, and allocates an
@@ -370,7 +411,7 @@ impl InputEditor {
         let cols = cmp::max(cols, Self::MIN_COLS);
 
         // Include trailing space after prompt in calculations.
-        let prompt_len = prompt.chars().count() as u32 + 1;
+        let prompt_len = prompt.chars().map(etc::display_width).sum::<u32>() + 1;
 
         // Desired number of columns to show entire prompt while also ensuring minimum
         // size constraint for input area.
@@ -393,14 +434,7 @@ impl InputEditor {
 
     fn draw_prompt(&mut self) {
         if self.prompt_cols > 0 {
-            let prompt = self
-                .prompt
-                .as_ref()
-                .unwrap()
-                .chars()
-                .take(self.prompt_cols as usize - 1)
-                .collect::<String>();
-
+            let prompt = Self::clip_prompt(self.prompt.as_ref().unwrap(), self.prompt_cols - 1);
             let (origin, _) = self.workspace.borrow().shared_region();
             Writer::new_at(origin)
                 .set_color(self.prompt_color)
@@ -410,31 +444,125 @@ impl InputEditor {
         }
     }
 
-    fn draw_input(&mut self) {
-        // Determine slice of input buffer visible on canvas.
-        let start = self.pos - self.cursor as usize;
-        let end = cmp::min(start + self.input_cols as usize, self.input.len());
-
-        // Write user-provided section of text to canvas followed by optional hint,
-        // since colors are distinct.
-        let user_end = cmp::min(end, self.len);
-        for (col, c) in self.input[start..user_end].iter().enumerate() {
-            self.canvas.set(0, col as u32, *c, self.input_color);
+    /// Returns `prompt` clipped such that it occupies exactly `cols` display columns,
+    /// where `cols` is never larger than the display width of `prompt`.
+    ///
+    /// If clipping would split a wide character, the character is dropped and a
+    /// single space is appended in its place. Otherwise, the vacated column would
+    /// never be written, since the input area starts immediately after the prompt.
+    fn clip_prompt(prompt: &str, cols: u32) -> String {
+        let mut width = 0;
+        let mut clipped = String::new();
+        for c in prompt.chars().map(style::display_char) {
+            let w = etc::display_width(c);
+            if width + w > cols {
+                break;
+            } else {
+                clipped.push(c);
+                width += w;
+            }
         }
-        let hint_ofs = user_end - start;
-        for (col, c) in self.input[user_end..end].iter().enumerate() {
-            self.canvas
-                .set(0, (hint_ofs + col) as u32, *c, self.hint_color);
+        clipped.extend((width..cols).map(|_| ' '));
+        clipped
+    }
+
+    fn draw_input(&mut self) {
+        // Write visible portion of user-provided text followed by optional hint,
+        // since colors are distinct, stopping when the next character would not fit.
+        let mut col = 0;
+        for (i, c) in self.input.iter().enumerate().skip(self.start) {
+            let c = style::display_char(*c);
+            if col + etc::display_width(c) > self.input_cols {
+                break;
+            } else {
+                let color = if i < self.len {
+                    self.input_color
+                } else {
+                    self.hint_color
+                };
+                col += self.canvas.set_cell_wide(0, col, Cell::new(c, color));
+            }
         }
 
         // Clear unused area on canvas.
-        let cols = (end - start) as u32;
-        if cols < self.input_cols {
-            self.canvas.fill_from(0, cols, ' ', self.input_color);
+        if col < self.input_cols {
+            self.canvas.fill_from(0, col, ' ', self.input_color);
         }
 
         // Send pending changes to canvas and set new cursor position.
         self.canvas.draw();
         self.claim_cursor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_ascii() {
+        let input = chars("abcdefgh");
+
+        // Cursor moves without shifting visible area.
+        assert_eq!(InputEditor::frame(&input, 0, 3, 5), (0, 3));
+        assert_eq!(InputEditor::frame(&input, 0, 4, 5), (0, 4));
+
+        // Cursor would move right of visible area, so shift by one.
+        assert_eq!(InputEditor::frame(&input, 0, 5, 5), (1, 4));
+
+        // End of input requires single column.
+        assert_eq!(InputEditor::frame(&input, 0, 8, 5), (4, 4));
+
+        // Cursor moves left of visible area.
+        assert_eq!(InputEditor::frame(&input, 4, 2, 5), (2, 0));
+    }
+
+    #[test]
+    fn frame_wide_chars() {
+        // Widths: a=1 b=1 中=2 文=2 c=1 d=1
+        let input = chars("ab中文cd");
+
+        // `中` at columns 2..4 fits entirely.
+        assert_eq!(InputEditor::frame(&input, 0, 2, 5), (0, 2));
+
+        // `文` would straddle right edge, so shift until it fits.
+        assert_eq!(InputEditor::frame(&input, 0, 3, 5), (1, 3));
+
+        // Shifting past wide character drops both of its columns.
+        assert_eq!(InputEditor::frame(&input, 1, 4, 5), (2, 4));
+
+        // End of input after wide characters.
+        assert_eq!(InputEditor::frame(&input, 2, 6, 5), (3, 4));
+
+        // Moving left of visible area onto wide character.
+        assert_eq!(InputEditor::frame(&input, 3, 2, 5), (2, 0));
+    }
+
+    #[test]
+    fn calc_sizes_with_wide_prompt() {
+        // Prompt occupies 6 columns plus trailing space.
+        assert_eq!(InputEditor::calc_sizes(20, "中文ab"), (7, 13));
+
+        // Prompt is clipped to preserve minimum input area.
+        assert_eq!(InputEditor::calc_sizes(6, "中文ab"), (4, 2));
+    }
+
+    #[test]
+    fn clip_prompt_by_width() {
+        // Prompt fits exactly.
+        assert_eq!(InputEditor::clip_prompt("中文ab", 6), "中文ab");
+
+        // Clipping on boundary of wide character requires no padding.
+        assert_eq!(InputEditor::clip_prompt("中文ab", 4), "中文");
+
+        // Wide character straddling boundary is replaced with padding.
+        assert_eq!(InputEditor::clip_prompt("中文ab", 3), "中 ");
+
+        // Zero-width characters are substituted.
+        assert_eq!(InputEditor::clip_prompt("a\u{200b}b", 3), "a\u{00bf}b");
+    }
+
+    fn chars(s: &str) -> Vec<char> {
+        s.chars().collect()
     }
 }

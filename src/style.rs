@@ -108,15 +108,6 @@ impl<'a> Style<'a> {
 }
 
 impl<'a> Pen<'a> {
-    /// Special character shown for `\n` (newline) when visible.
-    const EOL_CHAR: char = '\u{21b2}';
-
-    /// Special character shown for `\t` (tab).
-    const TAB_CHAR: char = '\u{2192}';
-
-    /// Special character shown for all other ASCII control characters.
-    const CTRL_CHAR: char = '\u{00bf}';
-
     fn new(style: &'a Style, cursor: Option<Point>, line: u32) -> Pen<'a> {
         Pen {
             style,
@@ -190,14 +181,36 @@ impl<'a> Pen<'a> {
         match c {
             '\n' => {
                 if self.style.builder.config.settings.eol {
-                    Self::EOL_CHAR
+                    EOL_CHAR
                 } else {
                     ' '
                 }
             }
-            '\t' => Self::TAB_CHAR,
-            c if etc::char_width(c) == 0 => Self::CTRL_CHAR,
-            c => c,
+            c => display_char(c),
         }
+    }
+}
+
+/// Special character shown for `\n` (newline) when visible.
+pub const EOL_CHAR: char = '\u{21b2}';
+
+/// Special character shown for `\t` (tab).
+pub const TAB_CHAR: char = '\u{2192}';
+
+/// Special character shown for all other control and zero-width characters.
+pub const CTRL_CHAR: char = '\u{00bf}';
+
+/// Possibly converts `c` to an alternate display character if `c` is `\t` or would
+/// otherwise have zero width on the display.
+///
+/// Note that `\n` is not converted, since its display character depends on context.
+/// All substitute characters occupy a single cell on the display, which is consistent
+/// with [`etc::display_width`].
+#[inline]
+pub fn display_char(c: char) -> char {
+    match c {
+        '\t' => TAB_CHAR,
+        c if c != '\n' && etc::char_width(c) == 0 => CTRL_CHAR,
+        c => c,
     }
 }

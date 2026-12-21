@@ -81,8 +81,8 @@ impl Canvas {
     }
 
     /// Sets the cell at (`row`, `col`) to the value `cell`, and if `cell` contains
-    /// a wide character, also sets the cell at (`row`, `col + 1`) to [`Cell::WIDE_CONT`],
-    /// returning the number of cells occupied.
+    /// a wide character, also sets the cell at (`row`, `col + 1`) to
+    /// [`Cell::WIDE_CONTINUE`], returning the number of cells occupied.
     ///
     /// If a wide character does not fit on the row, which should only happen on
     /// pathologically narrow displays, a blank is written instead.
