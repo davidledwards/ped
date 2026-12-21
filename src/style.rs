@@ -2,10 +2,10 @@
 
 use crate::color::Color;
 use crate::config::ConfigurationRef;
-use crate::etc;
 use crate::grid::Cell;
 use crate::size::Point;
 use std::ops::Range;
+use unicode_width::UnicodeWidthChar;
 
 /// A _style builder_ creates [stylers](Style) that are, in turn, used to create
 /// [pens](Pen).
@@ -150,7 +150,7 @@ impl<'a> Pen<'a> {
     pub fn as_text(&self, c: char, pos: usize, row: u32, syntax_color: Option<u8>) -> Cell {
         let config = &self.style.builder.config;
 
-        let fg = if (c == '\n' && config.settings.eol) || etc::char_width(c) == 0 {
+        let fg = if (c == '\n' && config.settings.eol) || char_width(c) == 0 {
             config.theme.whitespace_fg
         } else if let Some(fg) = syntax_color {
             fg
@@ -200,6 +200,26 @@ pub const TAB_CHAR: char = '\u{2192}';
 /// Special character shown for all other control and zero-width characters.
 pub const CTRL_CHAR: char = '\u{00bf}';
 
+/// Returns the width of `c` in terms of the displayable number of characters on the
+/// terminal.
+#[inline(always)]
+pub fn char_width(c: char) -> usize {
+    c.width().unwrap_or(0)
+}
+
+/// Returns the number of terminal cells occupied by `c` when rendered on the display.
+///
+/// Unlike [`char_width`], this function never returns `0`, since `\n`, `\t`, and other
+/// zero-width characters are rendered using substitute characters that occupy a single
+/// cell.
+#[inline(always)]
+pub fn display_width(c: char) -> u32 {
+    match c {
+        '\n' | '\t' => 1,
+        c => char_width(c).max(1) as u32,
+    }
+}
+
 /// Possibly converts `c` to an alternate display character if `c` is `\t` or would
 /// otherwise have zero width on the display.
 ///
@@ -210,7 +230,55 @@ pub const CTRL_CHAR: char = '\u{00bf}';
 pub fn display_char(c: char) -> char {
     match c {
         '\t' => TAB_CHAR,
-        c if c != '\n' && etc::char_width(c) == 0 => CTRL_CHAR,
+        c if c != '\n' && char_width(c) == 0 => CTRL_CHAR,
         c => c,
+    }
+}
+
+/// Returns `text` clipped such that it occupies no more than `cols` display columns,
+/// with characters converted using [`display_char`].
+///
+/// If clipping would split a wide character, the character is dropped and a single
+/// space is appended in its place, ensuring that the resulting text occupies exactly
+/// `cols` display columns. This matters when text is written directly to the
+/// terminal, where the vacated column would otherwise never be written.
+pub fn clip(text: &str, cols: u32) -> String {
+    let mut width = 0;
+    let mut clipped = String::new();
+    for c in text.chars().map(display_char) {
+        let w = display_width(c);
+        if width + w > cols {
+            if width < cols {
+                clipped.push(' ');
+            }
+            break;
+        } else {
+            clipped.push(c);
+            width += w;
+        }
+    }
+    clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_text_by_width() {
+        // Text fits exactly.
+        assert_eq!(clip("中文ab", 6), "中文ab");
+
+        // Narrower text is unchanged.
+        assert_eq!(clip("中a", 5), "中a");
+
+        // Clipping on boundary of wide character requires no padding.
+        assert_eq!(clip("中文ab", 4), "中文");
+
+        // Wide character straddling boundary is replaced with single space.
+        assert_eq!(clip("中文ab", 3), "中 ");
+
+        // Zero-width characters are substituted.
+        assert_eq!(clip("a\u{200b}b", 3), "a\u{00bf}b");
     }
 }

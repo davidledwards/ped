@@ -4,13 +4,13 @@ use crate::config::ConfigurationRef;
 use crate::ed;
 use crate::editor::{Capture, EditorRef};
 use crate::env::{Environment, Focus};
-use crate::etc;
 use crate::key::{Key, SHIFT_TAB, TAB};
 use crate::nav::Location;
 use crate::operation::Action;
 use crate::render::{Align, Justify};
 use crate::search::{self, Match, Pattern};
 use crate::source::Source;
+use crate::style;
 use crate::sys;
 use crate::sys::AsString;
 use crate::user::{self, Completer, Question};
@@ -325,7 +325,7 @@ impl Question for InsertUnicode {
         let value = value.trim();
         if value.len() > 0 {
             if let Some(c) = self.parse(value) {
-                if etc::char_width(c) == 0 {
+                if style::char_width(c) == 0 {
                     None
                 } else {
                     Some(format!(" '{c}'"))
@@ -417,7 +417,7 @@ impl Search {
                 .mark
                 .map(|mark| editor.borrow().copy_mark(mark))
                 .and_then(|text| {
-                    if text.iter().any(|c| etc::char_width(*c) == 0) {
+                    if text.iter().any(|c| style::char_width(*c) == 0) {
                         None
                     } else {
                         Some(text.iter().collect())

@@ -1,6 +1,7 @@
 //! Echo messages to the shared region of a workspace.
 
 use crate::color::Color;
+use crate::style;
 use crate::workspace::WorkspaceRef;
 use crate::writer::Writer;
 
@@ -36,13 +37,15 @@ impl Echo {
         if let Some(text) = &self.text {
             let (origin, size) = self.workspace.borrow().shared_region();
 
-            // Possibly clip text to fit size constraint of viewable region.
-            let chars = text.chars().take(size.cols as usize).collect::<Vec<_>>();
-            let blank_cols = size.cols - chars.len() as u32;
+            // Possibly clip text to fit size constraint of viewable region, and
+            // blank out remaining columns based on display width of characters.
+            let text = style::clip(text, size.cols);
+            let width = text.chars().map(style::display_width).sum::<u32>();
+            let blank_cols = size.cols - width;
 
             Writer::new_at(origin)
                 .set_color(self.echo_color)
-                .write_str(chars.into_iter().collect::<String>().as_str())
+                .write_str(text.as_str())
                 .write_str(" ".repeat(blank_cols as usize).as_str())
                 .send();
         } else {

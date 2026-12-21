@@ -9,7 +9,6 @@
 
 use crate::canvas::Canvas;
 use crate::color::Color;
-use crate::etc;
 use crate::grid::Cell;
 use crate::key::*;
 use crate::size::{Point, Size};
@@ -369,13 +368,16 @@ impl InputEditor {
         let mut start = cmp::min(start, pos);
         let mut width = input[start..pos]
             .iter()
-            .map(|c| etc::display_width(*c))
+            .map(|c| style::display_width(*c))
             .sum::<u32>();
 
         // Cursor at end of input still requires a single column.
-        let need = input.get(pos).map(|c| etc::display_width(*c)).unwrap_or(1);
+        let need = input
+            .get(pos)
+            .map(|c| style::display_width(*c))
+            .unwrap_or(1);
         while width + need > cols && start < pos {
-            width -= etc::display_width(input[start]);
+            width -= style::display_width(input[start]);
             start += 1;
         }
         (start, width)
@@ -411,7 +413,7 @@ impl InputEditor {
         let cols = cmp::max(cols, Self::MIN_COLS);
 
         // Include trailing space after prompt in calculations.
-        let prompt_len = prompt.chars().map(etc::display_width).sum::<u32>() + 1;
+        let prompt_len = prompt.chars().map(style::display_width).sum::<u32>() + 1;
 
         // Desired number of columns to show entire prompt while also ensuring minimum
         // size constraint for input area.
@@ -434,7 +436,9 @@ impl InputEditor {
 
     fn draw_prompt(&mut self) {
         if self.prompt_cols > 0 {
-            let prompt = Self::clip_prompt(self.prompt.as_ref().unwrap(), self.prompt_cols - 1);
+            // Prompt must occupy exactly the allotted columns, since input area
+            // starts immediately after, even if clipping splits a wide character.
+            let prompt = style::clip(self.prompt.as_ref().unwrap(), self.prompt_cols - 1);
             let (origin, _) = self.workspace.borrow().shared_region();
             Writer::new_at(origin)
                 .set_color(self.prompt_color)
@@ -444,35 +448,13 @@ impl InputEditor {
         }
     }
 
-    /// Returns `prompt` clipped such that it occupies exactly `cols` display columns,
-    /// where `cols` is never larger than the display width of `prompt`.
-    ///
-    /// If clipping would split a wide character, the character is dropped and a
-    /// single space is appended in its place. Otherwise, the vacated column would
-    /// never be written, since the input area starts immediately after the prompt.
-    fn clip_prompt(prompt: &str, cols: u32) -> String {
-        let mut width = 0;
-        let mut clipped = String::new();
-        for c in prompt.chars().map(style::display_char) {
-            let w = etc::display_width(c);
-            if width + w > cols {
-                break;
-            } else {
-                clipped.push(c);
-                width += w;
-            }
-        }
-        clipped.extend((width..cols).map(|_| ' '));
-        clipped
-    }
-
     fn draw_input(&mut self) {
         // Write visible portion of user-provided text followed by optional hint,
         // since colors are distinct, stopping when the next character would not fit.
         let mut col = 0;
         for (i, c) in self.input.iter().enumerate().skip(self.start) {
             let c = style::display_char(*c);
-            if col + etc::display_width(c) > self.input_cols {
+            if col + style::display_width(c) > self.input_cols {
                 break;
             } else {
                 let color = if i < self.len {
@@ -545,21 +527,6 @@ mod tests {
 
         // Prompt is clipped to preserve minimum input area.
         assert_eq!(InputEditor::calc_sizes(6, "中文ab"), (4, 2));
-    }
-
-    #[test]
-    fn clip_prompt_by_width() {
-        // Prompt fits exactly.
-        assert_eq!(InputEditor::clip_prompt("中文ab", 6), "中文ab");
-
-        // Clipping on boundary of wide character requires no padding.
-        assert_eq!(InputEditor::clip_prompt("中文ab", 4), "中文");
-
-        // Wide character straddling boundary is replaced with padding.
-        assert_eq!(InputEditor::clip_prompt("中文ab", 3), "中 ");
-
-        // Zero-width characters are substituted.
-        assert_eq!(InputEditor::clip_prompt("a\u{200b}b", 3), "a\u{00bf}b");
     }
 
     fn chars(s: &str) -> Vec<char> {

@@ -57,12 +57,11 @@ mod wrapping;
 
 use crate::buffer::{Buffer, BufferRef};
 use crate::config::ConfigurationRef;
-use crate::etc;
 use crate::nav::{self, Location};
 use crate::render::scrolling::ScrollingRenderer;
 use crate::render::wrapping::WrappingRenderer;
 use crate::size::{Point, Size};
-use crate::style::Style;
+use crate::style::{self, Style};
 use crate::token::{Position, Tokenizer};
 use crate::window::WindowRef;
 use std::cmp;
@@ -434,7 +433,7 @@ fn find_line_bounds(buffer: &Buffer, pos: usize) -> (usize, usize, bool) {
 /// pathologically narrow displays that cannot accommodate wide characters.
 #[inline(always)]
 fn cell_width(c: char, cols: u32) -> u32 {
-    cmp::min(etc::display_width(c), cmp::max(cols, 1))
+    cmp::min(style::display_width(c), cmp::max(cols, 1))
 }
 
 /// Returns the number of display columns occupied by characters in `buffer` in the

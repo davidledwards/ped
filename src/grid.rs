@@ -1,8 +1,8 @@
 //! A grid of cells representing characters on a display.
 
 use crate::color::Color;
-use crate::etc;
 use crate::size::{Point, Size};
+use crate::style;
 
 /// A 2-dimensional array of [`Cell`]s.
 pub struct Grid {
@@ -44,7 +44,7 @@ impl Cell {
     /// Returns `true` if this cell contains a wide character.
     #[inline(always)]
     pub fn is_wide(&self) -> bool {
-        !self.is_continue() && etc::display_width(self.value) > 1
+        !self.is_continue() && style::display_width(self.value) > 1
     }
 
     /// Creates a new cell from `value` and `color`.

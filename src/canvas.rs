@@ -10,9 +10,9 @@
 //! used to generate the terminal output.
 
 use crate::color::Color;
-use crate::etc;
 use crate::grid::{Cell, Grid};
 use crate::size::{Point, Size};
+use crate::style;
 use crate::writer::Writer;
 use std::cell::RefCell;
 use std::cmp::{self, Ordering};
@@ -218,7 +218,7 @@ impl Canvas {
             Some((prev_p, prev_cell)) => {
                 // Terminal cursor advances by width of previous character, which
                 // could be more than one cell.
-                let width = etc::display_width(prev_cell.value);
+                let width = style::display_width(prev_cell.value);
                 if p.row != prev_p.row || p.col != prev_p.col + width {
                     self.writer.set_cursor(p);
                 }
