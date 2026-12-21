@@ -15,7 +15,7 @@ use crate::size::{Point, Size};
 use crate::style;
 use crate::writer::Writer;
 use std::cell::RefCell;
-use std::cmp::{self, Ordering};
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -120,22 +120,27 @@ impl Canvas {
     }
 
     /// Write `chars` using `color` in `row` starting at column `col`, returning the
-    /// actual number of characters written.
+    /// actual number of display columns written, which accounts for wide characters
+    /// occupying two columns.
     ///
     /// Fewer than `chars.len()` may be written if doing so would extend beyond the
-    /// end of the row.
+    /// end of the row. A wide character that would straddle the end of the row is not
+    /// written.
     pub fn write(&mut self, row: u32, col: u32, chars: &[char], color: Color) -> u32 {
         debug_assert!(row < self.size.rows);
-        let n = cmp::min(chars.len(), (self.size.cols - col) as usize);
-        for (i, c) in chars.iter().take(n).enumerate() {
-            self.back
-                .set_cell(row, col + i as u32, Cell::new(*c, color));
+        let mut end_col = col;
+        for c in chars {
+            if end_col + style::display_width(*c) > self.size.cols {
+                break;
+            } else {
+                end_col += self.set_cell_wide(row, end_col, Cell::new(*c, color));
+            }
         }
-        n as u32
+        end_col - col
     }
 
     /// Write `chars` using `color` in `row` starting at column `col`, returning the
-    /// actual number of characters written.
+    /// actual number of display columns written.
     pub fn write_str(&mut self, row: u32, col: u32, chars: &str, color: Color) -> u32 {
         let chars = chars.chars().collect::<Vec<_>>();
         self.write(row, col, &chars, color)

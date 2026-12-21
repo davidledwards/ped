@@ -175,7 +175,7 @@ impl<'a> Pen<'a> {
     ///
     /// Note that the rendering engines assume all substitute characters, including
     /// gutter characters, occupy a single cell on the display, which is consistent
-    /// with [`etc::display_width`].
+    /// with [`display_width`].
     #[inline]
     fn convert_char(&self, c: char) -> char {
         match c {
@@ -225,7 +225,7 @@ pub fn display_width(c: char) -> u32 {
 ///
 /// Note that `\n` is not converted, since its display character depends on context.
 /// All substitute characters occupy a single cell on the display, which is consistent
-/// with [`etc::display_width`].
+/// with [`display_width`].
 #[inline]
 pub fn display_char(c: char) -> char {
     match c {

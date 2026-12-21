@@ -9,6 +9,7 @@ use crate::config::ConfigurationRef;
 use crate::nav::Location;
 use crate::size::{Point, Size};
 use crate::source::Source;
+use crate::style;
 use crate::sys;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -222,44 +223,72 @@ impl Banner {
         self.canvas.fill_row(0, ' ', self.banner_color);
     }
 
+    /// Returns the characters of `s` converted for display.
+    fn display_chars(s: &str) -> Vec<char> {
+        s.chars().map(style::display_char).collect()
+    }
+
+    /// Returns the number of display columns occupied by `chars`.
+    fn width(chars: &[char]) -> u32 {
+        chars.iter().map(|c| style::display_width(*c)).sum()
+    }
+
+    /// Returns `chars` with a prefix removed and replaced with an ellipsis such that
+    /// the result occupies no more than `cols` display columns.
+    ///
+    /// Removing a wide character may result in one fewer column than `cols`.
+    fn truncate_prefix(chars: &[char], cols: u32) -> Vec<char> {
+        let avail_cols = cols.saturating_sub(Self::ELLIPSIS.len() as u32);
+        let mut width = Self::width(chars);
+        let mut start = 0;
+        while width > avail_cols && start < chars.len() {
+            width -= style::display_width(chars[start]);
+            start += 1;
+        }
+        Self::ELLIPSIS
+            .chars()
+            .chain(chars[start..].iter().copied())
+            .collect()
+    }
+
     #[rustfmt::skip]
     fn draw_left(&mut self) {
         if let Some(Range { start, end }) = self.left_area {
-            // These may be clipped dependening on available space.
-            let mut source = self.source.to_string().chars().collect::<Vec<_>>();
-            let mut syntax = self.syntax.chars().collect::<Vec<_>>();
+            // These may be clipped dependening on available space. Note that either
+            // may contain wide characters, so calculations are based on display width.
+            let mut source = Self::display_chars(&self.source.to_string());
+            let mut syntax = Self::display_chars(&self.syntax);
 
             // Calculate needed number of columns for both source and syntax.
             let avail_cols = end - start;
             let need_cols =
-                source.len() as u32   // source
-                + Self::GAP_COLS      // gap between source and syntax
-                + syntax.len() as u32 // syntax
-                + Self::SYNTAX_COLS;  // `(` and `)` around syntax
+                Self::width(&source)    // source
+                + Self::GAP_COLS        // gap between source and syntax
+                + Self::width(&syntax)  // syntax
+                + Self::SYNTAX_COLS;    // `(` and `)` around syntax
 
             if need_cols > avail_cols {
                 // Try shortening source by using file name portion only, though note
                 // that shortening may not actually happen.
                 if let Source::File(path, _) = &self.source {
-                    source = sys::file_name(path).chars().collect::<Vec<_>>();
+                    source = Self::display_chars(&sys::file_name(path));
                 }
 
                 let need_cols =
-                    source.len() as u32   // source
-                    + Self::GAP_COLS      // gap between source and syntax
-                    + syntax.len() as u32 // syntax
-                    + Self::SYNTAX_COLS;  // `(` and `)` around syntax
+                    Self::width(&source)    // source
+                    + Self::GAP_COLS        // gap between source and syntax
+                    + Self::width(&syntax)  // syntax
+                    + Self::SYNTAX_COLS;    // `(` and `)` around syntax
 
                 if need_cols > avail_cols {
                     // Try clipping syntax information as next attempt to fit within
                     // available area.
                     syntax.clear();
 
-                    if source.len() as u32 > avail_cols {
+                    if Self::width(&source) > avail_cols {
                         // Final attempt truncates prefix of source, but adds ellipsis as
                         // visual cue that truncation occurred.
-                        source.drain(0..source.len() - avail_cols as usize + Self::ELLIPSIS.len());
-                        source.splice(0..0, Self::ELLIPSIS.chars());
+                        source = Self::truncate_prefix(&source, avail_cols);
                     }
                 }
             }
@@ -444,5 +473,39 @@ impl Window {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chars(s: &str) -> Vec<char> {
+        s.chars().collect()
+    }
+
+    #[test]
+    fn width_of_wide_chars() {
+        assert_eq!(Banner::width(&chars("ab")), 2);
+        assert_eq!(Banner::width(&chars("中文.rs")), 7);
+    }
+
+    #[test]
+    fn truncate_prefix_by_width() {
+        // ASCII behaves as before: total width is exactly the available columns.
+        let s = Banner::truncate_prefix(&chars("abcdefghij"), 8);
+        assert_eq!(s, chars("...fghij"));
+
+        // Wide characters are removed whole.
+        let s = Banner::truncate_prefix(&chars("中文字符.rs"), 8);
+        assert_eq!(s, chars("...符.rs"));
+        assert_eq!(Banner::width(&s), 8);
+
+        // Removing wide character may leave one unused column.
+        let s = Banner::truncate_prefix(&chars("a中文字符.rs"), 8);
+        assert_eq!(s, chars("...符.rs"));
+        let s = Banner::truncate_prefix(&chars("中文字符.rsx"), 8);
+        assert_eq!(s, chars("....rsx"));
+        assert_eq!(Banner::width(&s), 7);
     }
 }
