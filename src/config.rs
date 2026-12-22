@@ -163,6 +163,10 @@ struct ExternalTheme {
 }
 
 impl Settings {
+    const DEF_TAB_SIZE: u32 = 4;
+    const MIN_TAB_SIZE: u32 = 1;
+    const MAX_TAB_SIZE: u32 = 32;
+
     /// Applies the external settings `ext` on top of `self`.
     fn apply(&mut self, ext: Option<ExternalSettings>) {
         if let Some(ext) = ext {
@@ -171,7 +175,11 @@ impl Settings {
             self.eol = ext.eol.unwrap_or(self.eol);
             self.wrap = ext.wrap.unwrap_or(self.wrap);
             self.tab_hard = ext.tab_hard.unwrap_or(self.tab_hard);
-            self.tab_size = ext.tab_size.unwrap_or(self.tab_size);
+            self.tab_size = ext
+                .tab_size
+                .unwrap_or(self.tab_size)
+                .max(Self::MIN_TAB_SIZE)
+                .min(Self::MAX_TAB_SIZE);
             self.crlf = ext.crlf.unwrap_or(self.crlf);
         }
     }
@@ -183,7 +191,11 @@ impl Settings {
         self.eol = opts.eol.unwrap_or(self.eol);
         self.wrap = opts.wrap.unwrap_or(self.wrap);
         self.tab_hard = opts.tab_hard.unwrap_or(self.tab_hard);
-        self.tab_size = opts.tab_size.unwrap_or(self.tab_size);
+        self.tab_size = opts
+            .tab_size
+            .unwrap_or(self.tab_size)
+            .max(Self::MIN_TAB_SIZE)
+            .min(Self::MAX_TAB_SIZE);
         self.crlf = opts.crlf.unwrap_or(self.crlf);
     }
 }
@@ -196,7 +208,7 @@ impl Default for Settings {
             eol: false,
             wrap: true,
             tab_hard: false,
-            tab_size: 4,
+            tab_size: Self::DEF_TAB_SIZE,
             crlf: false,
         }
     }

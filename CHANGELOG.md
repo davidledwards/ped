@@ -15,6 +15,7 @@ This file contains relevant information for each release. Please refer to the co
 - `kill-window` will succeed and close an unsaved editor even when a file save operation fails.
 - Saving a file did not explicitly flush contents to storage, leaving the possibility of an implicit flush failing when the file was closed in `drop`.
 - Saving a file that was deleted outside the editor would be rejected, leaving the contents unsaved unless `save-file-as` was used.
+- Panic when tab size (`--tab-size`) is set to `0`, so the configuration quietly adjusts the size with a lower bound of `1` and an upper bound of `32`.
 
 ### [0.43.3](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
 

@@ -153,14 +153,6 @@ where
 fn parse_location(arg: &str, next_arg: Option<String>) -> Result<Location> {
     if let Some(value) = next_arg {
         Location::parse(&value).map_err(|_| Error::invalid_location(arg, &value))
-        // match user::line_column_parse(&value) {
-        //     Some((line, col)) => {
-        //         // Line and column numbers provided by users are presumed to be
-        //         // `1`-based, so these must be converted to `0`-based.
-        //         Ok(Location::from_user(line, col.unwrap_or(1)))
-        //     }
-        //     None => Err(Error::invalid_location(arg, &value)),
-        // }
     } else {
         Err(Error::expected_location(arg))
     }
