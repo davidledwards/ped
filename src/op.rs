@@ -15,6 +15,7 @@ use crate::ed;
 use crate::editor::EditorRef;
 use crate::env::{Environment, Focus};
 use crate::help;
+use crate::io;
 use crate::nav;
 use crate::operation::{Action, Operation};
 use crate::question;
@@ -782,6 +783,7 @@ fn save_file(env: &mut Environment) -> Option<Action> {
         match ed::stale_editor(editor) {
             Ok(true) => question::save_override(editor.clone()),
             Ok(false) => question::save_now(editor),
+            Err(e) if io::file_not_found(&e) => question::save_now(editor),
             Err(e) => Action::echo(&e),
         }
     } else {

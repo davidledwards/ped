@@ -14,6 +14,7 @@ This file contains relevant information for each release. Please refer to the co
 - Incorrect highlighting of first matched term when starting a search using highlighted text containing wide characters.
 - `kill-window` will succeed and close an unsaved editor even when a file save operation fails.
 - Saving a file did not explicitly flush contents to storage, leaving the possibility of an implicit flush failing when the file was closed in `drop`.
+- Saving a file that was deleted outside the editor would be rejected, leaving the contents unsaved unless `save-file-as` was used.
 
 ### [0.43.3](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
 

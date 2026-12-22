@@ -5,6 +5,7 @@ use crate::ed;
 use crate::editor::{Capture, EditorRef};
 use crate::env::{Environment, Focus};
 use crate::error::Result;
+use crate::io;
 use crate::key::{Key, SHIFT_TAB, TAB};
 use crate::nav::Location;
 use crate::operation::Action;
@@ -149,6 +150,13 @@ impl Quit {
                     quit_continue(&self.dirty)
                 }
             }
+            Err(e) if io::file_not_found(&e) => {
+                if let Err(e) = ed::save_editor(editor) {
+                    Action::echo(&e)
+                } else {
+                    quit_continue(&self.dirty)
+                }
+            }
             Err(e) => Action::echo(&e),
         }
     }
@@ -164,6 +172,11 @@ impl Quit {
                     return quit_override(dirty);
                 }
                 Ok(false) => {
+                    if let Err(e) = ed::save_editor(editor) {
+                        return Action::echo(&e);
+                    }
+                }
+                Err(e) if io::file_not_found(&e) => {
                     if let Err(e) = ed::save_editor(editor) {
                         return Action::echo(&e);
                     }
@@ -895,6 +908,7 @@ impl Question for Kill {
             Some("y") => match ed::stale_editor(&self.editor) {
                 Ok(true) => kill_override(self.editor.clone(), self.close_and_switch),
                 Ok(false) => self.kill(env),
+                Err(e) if io::file_not_found(&e) => self.kill(env),
                 Err(e) => Action::echo(&e),
             },
             Some("n") => self.kill_only(env),

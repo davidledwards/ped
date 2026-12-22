@@ -4,7 +4,7 @@ use crate::buffer::Buffer;
 use crate::error::{Error, Result};
 use crate::sys::AsString;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, ErrorKind, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -67,6 +67,14 @@ pub fn get_time<P: AsRef<Path>>(path: P) -> Result<SystemTime> {
     fs::metadata(path)
         .map_err(|e| to_error(e, path))
         .and_then(|info| info.modified().map_err(|e| to_error(e, path)))
+}
+
+/// Returns `true` if `e` is the I/O error [`ErrorKind::NotFound`].
+pub fn file_not_found(e: &Error) -> bool {
+    match e {
+        Error::Io { path: _, cause } if cause.kind() == ErrorKind::NotFound => true,
+        _ => false,
+    }
 }
 
 /// Converts an I/O error into its corresponding `Error` adorned with `path`.
