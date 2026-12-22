@@ -573,10 +573,14 @@ impl WrappingRenderer {
         // Characters which do not fit on the current row because of width must wrap
         // to the next row, which leaves unused space at the end of the current row.
         // Note that the boundaries of rows must be consistent with [`break_row`].
+        // The unused space belongs visually to the current row, so it is styled
+        // using the position of the last character on that row rather than the
+        // character being wrapped. A wrap only occurs when spot.col > 0, so there
+        // is always a preceding character on the row.
         let width = cell_width(c, self.cols);
         let spot = if c != '\n' && spot.col + width > self.cols {
             let (row, col) = (spot.row, spot.col + self.margin_cols());
-            canvas.fill_cell_from(row, col, pen.as_text(' ', spot.pos, row, color));
+            canvas.fill_cell_from(row, col, pen.as_text(' ', spot.pos - 1, row, color));
             let spot = spot.wrap_row();
             if spot.row < self.rows {
                 self.render_margin(pen, &spot, canvas);
