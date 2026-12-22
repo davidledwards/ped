@@ -4,6 +4,7 @@ use crate::config::ConfigurationRef;
 use crate::ed;
 use crate::editor::{Capture, EditorRef};
 use crate::env::{Environment, Focus};
+use crate::error::Result;
 use crate::key::{Key, SHIFT_TAB, TAB};
 use crate::nav::Location;
 use crate::operation::Action;
@@ -88,7 +89,8 @@ pub fn save_override(editor: EditorRef) -> Option<Action> {
 
 /// Saves `editor` and returns a corresponding _echo_ action.
 pub fn save_now(editor: &EditorRef) -> Option<Action> {
-    Save::save(editor)
+    let r = Save::save(editor);
+    Save::echo_result(&r)
 }
 
 /// Returns a question that orchestrates the killing of `editor` and closing its window
@@ -695,7 +697,7 @@ impl Save {
         Save { editor }
     }
 
-    fn save_as(editor: &EditorRef, env: &mut Environment, path: &str) -> Option<Action> {
+    fn save_as(editor: &EditorRef, env: &mut Environment, path: &str) -> Result<String> {
         if ed::is_file(editor) {
             Self::save_file(editor, path)
         } else {
@@ -703,51 +705,46 @@ impl Save {
         }
     }
 
-    fn save_file(editor: &EditorRef, path: &str) -> Option<Action> {
-        if let Err(e) = ed::save_editor_as(editor, Some(path)) {
-            Action::echo(&e)
-        } else {
-            Action::echo(&Self::echo_saved(path))
+    fn save_file(editor: &EditorRef, path: &str) -> Result<String> {
+        ed::save_editor_as(editor, Some(path))?;
+        Ok(Self::file_saved(path))
+    }
+
+    fn save_ephemeral(editor: &EditorRef, env: &mut Environment, path: &str) -> Result<String> {
+        let ts = ed::write_editor(editor, path)?;
+
+        // Replace ephemeral editor in current window with duplicate version, keeping
+        // position of cursor at same location on terminal.
+        let dup_editor = editor.borrow().duplicate(Source::as_file(path, Some(ts)));
+
+        // Restores cursor position if visible, otherwise aligns in center of display.
+        let align = match editor.borrow().cursor() {
+            Some(cursor) => Align::Row(cursor.row),
+            None => Align::Center,
+        };
+        env.set_editor(dup_editor.into_ref(), align);
+
+        // Reset mutable ephemeral editors, which currently only applies to `@scratch`.
+        if editor.borrow().is_mutable() {
+            editor.borrow_mut().reset();
+        }
+        Ok(Self::file_saved(path))
+    }
+
+    fn save(editor: &EditorRef) -> Result<String> {
+        ed::save_editor(editor)?;
+        let path = ed::path_of(editor);
+        Ok(Self::file_saved(&path.as_string()))
+    }
+
+    fn echo_result(r: &Result<String>) -> Option<Action> {
+        match r {
+            Ok(s) => Action::echo(s),
+            Err(e) => Action::echo(e),
         }
     }
 
-    fn save_ephemeral(editor: &EditorRef, env: &mut Environment, path: &str) -> Option<Action> {
-        let timestamp = ed::write_editor(editor, path);
-        match timestamp {
-            Ok(ts) => {
-                // Replace ephemeral editor in current window with duplicate version,
-                // keeping position of cursor at same location on terminal.
-                let dup_editor = editor.borrow().duplicate(Source::as_file(path, Some(ts)));
-
-                // Restores cursor position if visible, otherwise aligns in center of
-                // display.
-                let align = match editor.borrow().cursor() {
-                    Some(cursor) => Align::Row(cursor.row),
-                    None => Align::Center,
-                };
-                env.set_editor(dup_editor.into_ref(), align);
-
-                // Reset mutable ephemeral editors, which currently only applies to
-                // `@scratch`.
-                if editor.borrow().is_mutable() {
-                    editor.borrow_mut().reset();
-                }
-                Action::echo(&Self::echo_saved(path))
-            }
-            Err(e) => Action::echo(&e),
-        }
-    }
-
-    fn save(editor: &EditorRef) -> Option<Action> {
-        if let Err(e) = ed::save_editor(editor) {
-            Action::echo(&e)
-        } else {
-            let path = ed::path_of(editor);
-            Action::echo(&Self::echo_saved(&path.as_string()))
-        }
-    }
-
-    fn echo_saved(path: &str) -> String {
+    fn file_saved(path: &str) -> String {
         format!("{path}: saved")
     }
 }
@@ -767,7 +764,8 @@ impl Question for Save {
             if Path::new(path).exists() {
                 save_exists(self.editor.clone(), path.to_string())
             } else {
-                Self::save_as(&self.editor, env, path)
+                let r = Self::save_as(&self.editor, env, path);
+                Save::echo_result(&r)
             }
         } else {
             None
@@ -802,7 +800,10 @@ impl Question for SaveExists {
 
     fn respond(&mut self, env: &mut Environment, value: Option<&str>) -> Option<Action> {
         match value {
-            Some("y") => Save::save_as(&self.editor, env, &self.path),
+            Some("y") => {
+                let r = Save::save_as(&self.editor, env, &self.path);
+                Save::echo_result(&r)
+            }
             Some("n") => None,
             Some(_) => repeat_question(self),
             None => None,
@@ -834,7 +835,10 @@ impl Question for SaveOverride {
 
     fn respond(&mut self, _: &mut Environment, value: Option<&str>) -> Option<Action> {
         match value {
-            Some("y") => Save::save(&self.editor),
+            Some("y") => {
+                let r = Save::save(&self.editor);
+                Save::echo_result(&r)
+            }
             Some("n") => None,
             Some(_) => repeat_question(self),
             None => None,
@@ -858,11 +862,11 @@ impl Kill {
     }
 
     fn kill(&mut self, env: &mut Environment) -> Option<Action> {
-        let action = Save::save(&self.editor);
-        if action.is_some() {
+        let r = Save::save(&self.editor);
+        if let Ok(_) = r {
             self.kill_only(env);
         }
-        action
+        Save::echo_result(&r)
     }
 
     fn kill_only(&mut self, env: &mut Environment) -> Option<Action> {
@@ -916,8 +920,8 @@ impl KillOverride {
     }
 
     fn kill(&mut self, env: &mut Environment) -> Option<Action> {
-        let action = Save::save(&self.editor);
-        if action.is_some() {
+        let r = Save::save(&self.editor);
+        if let Ok(_) = r {
             if let Some((editor_id, switch_id)) = self.close_and_switch {
                 env.switch_editor(switch_id, Align::Auto);
                 env.close_editor(editor_id);
@@ -925,7 +929,7 @@ impl KillOverride {
                 env.kill_window();
             }
         }
-        action
+        Save::echo_result(&r)
     }
 }
 

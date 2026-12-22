@@ -12,6 +12,7 @@ This file contains relevant information for each release. Please refer to the co
 
 - Eliminated cursor flickering under certain conditions.
 - Incorrect highlighting of first matched term when starting a search using highlighted text containing wide characters.
+- `kill-window` will succeed and close the editor even when a file save operation fails.
 
 ### [0.43.3](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
 
