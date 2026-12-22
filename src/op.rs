@@ -538,7 +538,7 @@ fn remove_before(env: &mut Environment) -> Option<Action> {
             editor.render();
             text
         } else {
-            None
+            return Action::echo("editor is readonly");
         }
     };
     if let Some(text) = text {
