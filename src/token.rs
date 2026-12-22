@@ -117,8 +117,12 @@ impl Tokenizer {
             let mut pos = 0;
 
             for cap in self.syntax.re.captures_iter(&buf) {
-                // Get token information associated with capture group.
-                let (id, Range { start, end }) = self.syntax.lookup(&cap);
+                // Get token information associated with capture group. Matches that
+                // do not belong to any token are skipped, which causes the unmatched
+                // text to be absorbed into the gap preceding the next token.
+                let Some((id, Range { start, end })) = self.syntax.lookup(&cap) else {
+                    continue;
+                };
 
                 // Byte offsets returned by regex library must be converted to their
                 // corresponding character positions.

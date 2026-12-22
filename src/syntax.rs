@@ -108,6 +108,16 @@ impl Syntax {
             vec![(Self::EMPTY_REGEX.to_string(), 0)]
         };
 
+        // Each token pattern must be a well-formed regular expression by itself.
+        // Otherwise, a pattern such as `a)|(b` would compile only once wrapped in a
+        // capture group, escaping that group and producing matches that belong to
+        // no token.
+        for (pattern, _) in &tokens {
+            if let Err(e) = RegexBuilder::new(pattern).multi_line(true).build() {
+                return Err(Error::invalid_regex(pattern, &e));
+            }
+        }
+
         let tokens = tokens
             .iter()
             .enumerate()
@@ -136,15 +146,11 @@ impl Syntax {
     }
 
     /// Returns the token id and the byte offset range for the matching capture group
-    /// `cap`.
-    ///
-    /// This function panics if the capture group does not match any of the expected
-    /// names, as such condition would indicate a correctness problem.
-    pub fn lookup(&self, cap: &Captures) -> (usize, Range<usize>) {
+    /// `cap`, or `None` if no token capture group participated in the match.
+    pub fn lookup(&self, cap: &Captures) -> Option<(usize, Range<usize>)> {
         self.tokens
             .iter()
             .find_map(|token| cap.name(&token.name).map(|m| (token.id, m.range())))
-            .unwrap_or_else(|| panic!("{}: capture group expected for token", &cap[0]))
     }
 
     /// Returns the foreground color associated with the token referenced by `id`.
@@ -330,6 +336,37 @@ pub mod tests {
         let tokens = vec![("(bad".to_string(), 0)];
         let syntax = Syntax::new(SYNTAX_NAME.to_string(), tokens);
         assert!(syntax.is_err());
+    }
+
+    #[test]
+    fn token_escaping_capture_group() {
+        let tokens = vec![("a)|(b".to_string(), 1)];
+        match Syntax::new(SYNTAX_NAME.to_string(), tokens) {
+            Ok(_) => panic!("expecting error for token escaping capture group"),
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(msg.contains("a)|(b"), "{msg}");
+                assert!(!msg.contains("(?<_1>"), "{msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_without_token_group() {
+        let syntax = Syntax {
+            name: SYNTAX_NAME.to_string(),
+            re: Regex::new("(?<_1>a)|(b)").unwrap(),
+            tokens: vec![Token {
+                id: 1,
+                name: "_1".to_string(),
+                pattern: "a".to_string(),
+                color: 1,
+            }],
+        };
+        let cap = syntax.re.captures("a").unwrap();
+        assert_eq!(syntax.lookup(&cap), Some((1, 0..1)));
+        let cap = syntax.re.captures("b").unwrap();
+        assert_eq!(syntax.lookup(&cap), None);
     }
 
     pub fn build_syntax() -> Syntax {
