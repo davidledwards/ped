@@ -71,10 +71,7 @@ pub fn get_time<P: AsRef<Path>>(path: P) -> Result<SystemTime> {
 
 /// Returns `true` if `e` is the I/O error [`ErrorKind::NotFound`].
 pub fn file_not_found(e: &Error) -> bool {
-    match e {
-        Error::Io { path: _, cause } if cause.kind() == ErrorKind::NotFound => true,
-        _ => false,
-    }
+    matches!(e, Error::Io { path: _, cause } if cause.kind() == ErrorKind::NotFound)
 }
 
 /// Converts an I/O error into its corresponding `Error` adorned with `path`.

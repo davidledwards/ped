@@ -876,7 +876,7 @@ impl Kill {
 
     fn kill(&mut self, env: &mut Environment) -> Option<Action> {
         let r = Save::save(&self.editor);
-        if let Ok(_) = r {
+        if r.is_ok() {
             self.kill_only(env);
         }
         Save::echo_result(&r)
@@ -935,7 +935,7 @@ impl KillOverride {
 
     fn kill(&mut self, env: &mut Environment) -> Option<Action> {
         let r = Save::save(&self.editor);
-        if let Ok(_) = r {
+        if r.is_ok() {
             if let Some((editor_id, switch_id)) = self.close_and_switch {
                 env.switch_editor(switch_id, Align::Auto);
                 env.close_editor(editor_id);

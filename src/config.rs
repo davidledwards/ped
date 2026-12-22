@@ -178,8 +178,7 @@ impl Settings {
             self.tab_size = ext
                 .tab_size
                 .unwrap_or(self.tab_size)
-                .max(Self::MIN_TAB_SIZE)
-                .min(Self::MAX_TAB_SIZE);
+                .clamp(Self::MIN_TAB_SIZE, Self::MAX_TAB_SIZE);
             self.crlf = ext.crlf.unwrap_or(self.crlf);
         }
     }
@@ -194,8 +193,7 @@ impl Settings {
         self.tab_size = opts
             .tab_size
             .unwrap_or(self.tab_size)
-            .max(Self::MIN_TAB_SIZE)
-            .min(Self::MAX_TAB_SIZE);
+            .clamp(Self::MIN_TAB_SIZE, Self::MAX_TAB_SIZE);
         self.crlf = opts.crlf.unwrap_or(self.crlf);
     }
 }
