@@ -436,7 +436,7 @@ impl Search {
             } else {
                 capture.pos
             };
-            let end_pos = start_pos + last_value.len();
+            let end_pos = start_pos + last_value.chars().collect::<Vec<_>>().len();
             let matched = Match(start_pos, end_pos);
 
             // Effectively adds the prepopulated search term as the first match and
