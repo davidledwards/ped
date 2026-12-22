@@ -251,24 +251,36 @@ impl Keyboard {
     /// Reads a key sequence prefixed with `ESC [`.
     fn read_key(&mut self) -> Result<Key> {
         // Reads an optional key code followed by an optional key modifier if `;`
-        // delineator is present.
+        // delineator is present. Values are kept as `u32` until the entire sequence
+        // has been read so that out-of-range numbers are not silently truncated.
         let (key_code, key_mod) = match self.read_number()? {
             Some(c) => {
                 let m = if self.read_literal(b";")?.is_some() {
                     if let Some(n) = self.read_number()? {
-                        Some(cmp::max(1, n) as u8)
+                        Some(n)
                     } else {
-                        return Ok(Key::None);
+                        return self.discard_csi();
                     }
                 } else {
                     None
                 };
-                (Some(cmp::max(1, c) as u8), m)
+                (Some(c), m)
             }
             None => (None, None),
         };
 
-        let key = match self.next()? {
+        // Final byte is always read before validating numbers, otherwise it would be
+        // left behind and subsequently interpreted as a typed character.
+        let final_b = self.next()?;
+
+        // Narrows values to `u8`, rejecting the sequence if either is out of range.
+        // Note that `0` is treated as the default value of `1`.
+        let (key_code, key_mod) = match (narrow(key_code), narrow(key_mod)) {
+            (Some(key_code), Some(key_mod)) => (key_code, key_mod),
+            _ => return Ok(Key::None),
+        };
+
+        let key = match final_b {
             Some(b'~') => {
                 // Key code must exist for xterm-style sequences.
                 if let Some(key_code) = key_code {
@@ -296,28 +308,31 @@ impl Keyboard {
     }
 
     /// Reads a mouse sequence prefixed with `ESC [<`.
+    ///
+    /// Malformed sequences are discarded in their entirety so that trailing bytes are
+    /// not interpreted as typed characters.
     fn read_mouse(&mut self) -> Result<Key> {
         let button = match self.read_number()? {
             Some(button) => button,
-            None => return Ok(Key::None),
+            None => return self.discard_csi(),
         };
 
         let col = if self.read_literal(b";")?.is_some() {
             match self.read_number()? {
                 Some(col) => col.saturating_sub(1),
-                None => return Ok(Key::None),
+                None => return self.discard_csi(),
             }
         } else {
-            return Ok(Key::None);
+            return self.discard_csi();
         };
 
         let row = if self.read_literal(b";")?.is_some() {
             match self.read_number()? {
                 Some(row) => row.saturating_sub(1),
-                None => return Ok(Key::None),
+                None => return self.discard_csi(),
             }
         } else {
-            return Ok(Key::None);
+            return self.discard_csi();
         };
 
         let key = if let Some(b) = self.read_literal(b"Mm")? {
@@ -342,9 +357,23 @@ impl Keyboard {
                 }
             }
         } else {
-            Key::None
+            return self.discard_csi();
         };
         Ok(key)
+    }
+
+    /// Discards the remainder of a malformed `CSI` sequence by consuming bytes up to
+    /// and including the final byte, which is in the range `0x40`-`0x7e`, or until
+    /// no further bytes are available.
+    ///
+    /// Always returns [`Key::None`].
+    fn discard_csi(&mut self) -> Result<Key> {
+        while let Some(b) = self.next()? {
+            if (0x40..=0x7e).contains(&b) {
+                break;
+            }
+        }
+        Ok(Key::None)
     }
 
     /// Reads a `UTF-8` sequence of bytes where `b` if the first byte.
@@ -439,6 +468,16 @@ fn to_utf8(buf: &[u8]) -> Result<&str> {
     str::from_utf8(buf).map_err(|e| Error::utf8(buf, e))
 }
 
+/// Narrows an optional value parsed from an escape sequence to `u8`, where `0` is
+/// treated as the default value of `1`, returning `None` if the value is out of range,
+/// otherwise `Some` containing the optional narrowed value.
+fn narrow(n: Option<u32>) -> Option<Option<u8>> {
+    match n {
+        Some(n) => u8::try_from(cmp::max(1, n)).ok().map(Some),
+        None => Some(None),
+    }
+}
+
 fn map_xterm(key_code: u8, key_mod: u8) -> Key {
     match (key_code, map_mods(key_mod)) {
         (1, (shift, ctrl)) => Key::Home(shift, ctrl),
@@ -498,7 +537,7 @@ fn map_mods(key_mod: u8) -> (Shift, Ctrl) {
 
     // Per ANSI standard, all key modifiers default to 1, hence the reason for
     // substraction before applying the bitmask.
-    match (key_mod - 1) & ALL_MASK {
+    match key_mod.saturating_sub(1) & ALL_MASK {
         SHIFT_MASK => (Shift::On, Ctrl::Off),
         CONTROL_MASK => (Shift::Off, Ctrl::On),
         ALL_MASK => (Shift::On, Ctrl::On),
@@ -1059,6 +1098,55 @@ mod tests {
         for input in TESTS {
             verify_input(input, Key::None)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn read_out_of_range_csi() -> Result<()> {
+        const TESTS: [&str; 6] = [
+            "\x1b[256A",
+            "\x1b[1;256A",
+            "\x1b[4294967295A",
+            "\x1b[1;99999999999A",
+            "\x1b[259~",
+            "\x1b[3;258~",
+        ];
+        for input in TESTS {
+            verify_input_done(input, Key::None)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_zero_valued_csi() -> Result<()> {
+        verify_input_done("\x1b[0A", Key::Up(Shift::Off, Ctrl::Off))?;
+        verify_input_done("\x1b[1;0A", Key::Up(Shift::Off, Ctrl::Off))?;
+        verify_input_done("\x1b[3;0~", Key::Delete(Shift::Off, Ctrl::Off))?;
+        Ok(())
+    }
+
+    #[test]
+    fn read_malformed_csi_no_leak() -> Result<()> {
+        const TESTS: [&str; 6] = [
+            "\x1b[1;~",
+            "\x1b[1;A",
+            "\x1b[<0;1;3?",
+            "\x1b[<0;1M",
+            "\x1b[<;1M",
+            "\x1b[<0;;M",
+        ];
+        for input in TESTS {
+            verify_input_done(input, Key::None)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn read_after_malformed_csi() -> Result<()> {
+        let mut keyb = verify_input("\x1b[256Ax", Key::None)?;
+        assert_eq!(keyb.read()?, Key::Char('x'));
+        let mut keyb = verify_input("\x1b[<0;1Mx", Key::None)?;
+        assert_eq!(keyb.read()?, Key::Char('x'));
         Ok(())
     }
 
