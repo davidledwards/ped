@@ -19,6 +19,7 @@ This file contains relevant information for each release. Please refer to the co
 - Panic when tab size (`--tab-size`) is set to `0`, so the configuration quietly adjusts the size with a lower bound of `1` and an upper bound of `32`.
 - Edge cases in key sequence handling that could result in panics.
 - Possible panic if syntax regular expressions are malformed.
+- Cursor not reappearing when row scrolls back onto bottom line of display.
 
 ### [0.43.3](https://github.com/davidledwards/ped/tree/v0.43.3) | `2026-11-14`
 

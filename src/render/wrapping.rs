@@ -547,9 +547,7 @@ impl WrappingRenderer {
         // where the current row appears after top row.
         if self.top_row.row_pos <= self.cur_row.row_pos {
             // Limit extent of row search by the numbers of rows on display.
-            let row_info = self
-                .top_row
-                .findn_down(&self.buffer(), self.pos, self.rows - 1);
+            let row_info = self.top_row.findn_down(&self.buffer(), self.pos, self.rows);
 
             if let Some((cur_row, row)) = row_info {
                 let col = cur_row.col_of(&self.buffer(), self.pos);

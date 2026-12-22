@@ -421,9 +421,7 @@ impl ScrollingRenderer {
         // where the current row appears after top row.
         if self.top_row.line_pos <= self.cur_row.line_pos {
             // Limit extent of row search by the numbers of rows on display.
-            let row_info = self
-                .top_row
-                .findn_down(&self.buffer(), self.pos, self.rows - 1);
+            let row_info = self.top_row.findn_down(&self.buffer(), self.pos, self.rows);
 
             if let Some((cur_row, row)) = row_info {
                 // Cursor may be on this row but still hidden if it appears to the
