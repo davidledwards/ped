@@ -4,7 +4,7 @@ use crate::buffer::Buffer;
 use crate::error::{Error, Result};
 use crate::sys::AsString;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -29,7 +29,16 @@ pub fn read_file<P: AsRef<Path>>(path: P, buf: &mut Buffer) -> Result<usize> {
 pub fn write_file<P: AsRef<Path>>(path: P, buf: &Buffer, crlf: bool) -> Result<usize> {
     let file = create_file(&path)?;
     let mut writer = BufWriter::with_capacity(BUFFER_SIZE, file);
-    buf.write(&mut writer, crlf).map_err(|e| to_error(e, path))
+    let size = buf
+        .write(&mut writer, crlf)
+        .map_err(|e| to_error(e, &path))?;
+
+    // Ensure buffered data is flushed before writer is dropped, otherwise an I/O error
+    // during the drop is quietly ignored.
+    match writer.flush() {
+        Ok(_) => Ok(size),
+        Err(e) => Err(to_error(e, &path)),
+    }
 }
 
 /// Opens the file at `path` for reading.
