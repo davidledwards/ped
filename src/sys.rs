@@ -97,15 +97,27 @@ pub fn extract_dir<P: AsRef<Path>>(path: P) -> (PathBuf, PathBuf) {
 /// returned.
 pub fn pretty_path<P: AsRef<Path>>(path: P) -> String {
     let path = path.as_ref().as_string();
-    path.strip_prefix(&home_dir().as_string())
-        .map(|suffix| {
-            if suffix.len() > 0 {
-                String::from("~") + suffix
-            } else {
-                String::from("~/")
-            }
-        })
-        .unwrap_or(path)
+    match strip_dir(&path, &home_dir().as_string()) {
+        Some(rest) => format!("~/{rest}"),
+        None => path,
+    }
+}
+
+/// Returns the remainder of `path` after removing `dir`, but only if `dir` matches
+/// whole path components, otherwise `None`. The remainder never starts with `/`.
+///
+/// For example, `/a/foo` is stripped from `/a/foo/x` giving `x`, but not from
+/// `/a/foobar/x`.
+///
+/// Comparison is string-based rather than path-based so that details such as a
+/// trailing `/` in `path` are preserved in the remainder.
+pub fn strip_dir<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(dir)?;
+    if rest.is_empty() || dir.ends_with('/') {
+        Some(rest)
+    } else {
+        rest.strip_prefix('/')
+    }
 }
 
 /// Returns `true` if `path` is a directory.
@@ -163,4 +175,37 @@ pub fn file_name<P: AsRef<Path>>(path: P) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or(path.as_ref().as_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_dir_on_component_boundary() {
+        assert_eq!(strip_dir("/a/foo/x", "/a/foo"), Some("x"));
+        assert_eq!(strip_dir("/a/foo/x/", "/a/foo"), Some("x/"));
+        assert_eq!(strip_dir("/a/foo/", "/a/foo"), Some(""));
+        assert_eq!(strip_dir("/a/foo", "/a/foo"), Some(""));
+    }
+
+    #[test]
+    fn strip_dir_with_trailing_slash() {
+        assert_eq!(strip_dir("/a/foo/x", "/a/foo/"), Some("x"));
+        assert_eq!(strip_dir("/etc/hosts", "/"), Some("etc/hosts"));
+        assert_eq!(strip_dir("/", "/"), Some(""));
+    }
+
+    #[test]
+    fn strip_dir_not_on_component_boundary() {
+        assert_eq!(strip_dir("/a/foobar/x", "/a/foo"), None);
+        assert_eq!(strip_dir("/a/foobar", "/a/foo"), None);
+        assert_eq!(strip_dir("/Users/dave/x", "/Users/d"), None);
+    }
+
+    #[test]
+    fn strip_dir_unrelated() {
+        assert_eq!(strip_dir("/b/x", "/a"), None);
+        assert_eq!(strip_dir("/a", "/a/foo"), None);
+    }
 }

@@ -415,17 +415,10 @@ impl FileCompleter {
     }
 
     fn replace_match(&mut self, index: usize) -> String {
-        let dir = self.dir.as_string();
         let path = &self.matches[index];
-        path.strip_prefix(&dir)
-            .map(|suffix| {
-                if let Some(suffix) = suffix.strip_prefix("/") {
-                    suffix.to_string()
-                } else {
-                    suffix.to_string()
-                }
-            })
-            .unwrap_or(path.to_string())
+        sys::strip_dir(path, &self.dir.as_string())
+            .map(|suffix| suffix.to_string())
+            .unwrap_or_else(|| path.to_string())
     }
 
     fn completions(dir: &Path) -> Vec<String> {

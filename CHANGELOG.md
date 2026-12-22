@@ -8,6 +8,7 @@ This file contains relevant information for each release. Please refer to the co
 
 - Correctly display wide Unicode characters that occupy two columns.
 - Enhanced terminal initialization and restoration.
+- Improved file completion.
 
 #### Fixed
 
