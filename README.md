@@ -196,12 +196,11 @@ By default, `ped` will wrap long lines unless `--no-wrap` is specified or the se
 
 ## Limitations
 
-`ped` currently has a few notable limitations or deficiencies that may be addressed in future versions.
+`ped` currently has a few notable limitations that may be addressed in future versions.
 
 - An auto-save feature has not been implemented, so remember to save frequently.
 - TAB characters `\t` are not indented as one might expect, but rather shown as the special character `→`.
-- Control characters other than `\t` and `\n` are shown as `¿`, though one can place the cursor under such characters and press `C-t` to see the Unicode code point.
-- Unicode characters with display widths > 1 are rendered but cause subtle display problems.
+- Control characters other than `\t` and `\n` are shown as `¿`, though one can place the cursor under such characters to see the Unicode code point on the banner bar.
 - A target binary does not exist for Windows.
 
 ## Contributing
@@ -210,7 +209,7 @@ Please refer to the [contribution guidelines](CONTRIBUTING.md) when reporting bu
 
 ## License
 
-Copyright 2024 David Edwards
+Copyright 2027 David Edwards
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at
 
