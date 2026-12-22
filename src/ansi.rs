@@ -8,31 +8,29 @@
 use crate::color::Color;
 use crate::size::Point;
 
-pub fn alt_screen(on: bool) -> &'static str {
-    if on { "\x1b[?1049h" } else { "\x1b[?1049l" }
-}
+/// A sequence that prepares the terminal display.
+///
+/// This is equivalent to emitting the following sequences:
+/// - enabling the alternate screen: `\x1b[?1049h`
+/// - enabling mouse tracking: `\x1b[?1000h\x1b[?1006h`
+/// - clearing the screen: `\x1b[2J\x1b[H`
+/// - showing the cursor: `\x1b[?25h`
+pub const PREPARE_DISPLAY: &str = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H\x1b[?25h";
 
-pub fn track_mouse(on: bool) -> &'static str {
-    if on {
-        "\x1b[?1000h\x1b[?1006h"
-    } else {
-        "\x1b[?1000l\x1b[?1006l"
-    }
-}
+/// A sequence that restores the terminal display to its original state.
+///
+/// This is equivalent to emitting the following sequences:
+/// - showing the cursor: `\x1b[?25h`
+/// - clearing the screen: `\x1b[2J\x1b[H`
+/// - disabling mouse tracking: `\x1b[?1000l\x1b[?1006l`
+/// - disabling the alternate screen: `\x1b[?1049l`
+pub const RESTORE_DISPLAY: &str = "\x1b[?25h\x1b[2J\x1b[H\x1b[?1000l\x1b[?1006l\x1b[?1049l";
 
-pub fn clear_screen() -> &'static str {
-    "\x1b[2J\x1b[H"
-}
+/// Turns the cursor _on_.
+pub const SHOW_CURSOR: &str = "\x1b[?25h";
 
-#[inline]
-pub fn show_cursor() -> &'static str {
-    "\x1b[?25h"
-}
-
-#[inline]
-pub fn hide_cursor() -> &'static str {
-    "\x1b[?25l"
-}
+/// Turns the cursor _off_.
+pub const HIDE_CURSOR: &str = "\x1b[?25l";
 
 #[inline]
 pub fn set_cursor(p: Point) -> String {

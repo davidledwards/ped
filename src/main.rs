@@ -1,6 +1,6 @@
 //! The _ped_estrian text editor.
 //!
-//! Copyright 2024 David Edwards
+//! Copyright 2027 David Edwards
 //!
 //! Licensed under the Apache License, Version 2.0 (the "License");
 //! you may not use this file except in compliance with the License.
@@ -61,6 +61,7 @@ use crate::syntax::Registry;
 use crate::workspace::Workspace;
 use std::io::{Write, stderr, stdout};
 use std::ops::Drop;
+use std::panic;
 use std::process::ExitCode;
 
 /// Usage documentation for display to terminal.
@@ -160,9 +161,22 @@ fn run_opts(opts: &Options) -> Result<()> {
 }
 
 fn run_config(opts: &Options, config: Configuration) -> Result<()> {
-    // Prepare terminal but ensure original settings are restored upon return.
-    prepare_term()?;
+    // Put terminal into raw mode and immediately create guard that ensures original
+    // settings are restored upon return, even if remaining preparation fails.
+    term::init()?;
     let _restore = RestoreTerminal;
+
+    // Restore terminal before default panic hook prints message, otherwise message
+    // would be written to alternate screen and subsequently erased. Note that guard
+    // does nothing when dropped during unwinding since terminal is already restored.
+    let def_hook = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        let _ = restore_term();
+        def_hook(info);
+    }));
+
+    // Initializes the display.
+    prepare_term()?;
 
     // Initialize main controller and open files specified on command line.
     let mut controller = Controller::new(Keyboard::new(), Workspace::new(config));
@@ -171,27 +185,30 @@ fn run_config(opts: &Options, config: Configuration) -> Result<()> {
     Ok(())
 }
 
+/// Prepares the terminal display.
 fn prepare_term() -> Result<()> {
-    term::init()?;
-    write!(
-        stdout(),
-        "{}{}{}{}",
-        ansi::alt_screen(true),
-        ansi::track_mouse(true),
-        ansi::clear_screen(),
-        ansi::show_cursor(),
-    )?;
+    let mut out = stdout();
+    out.write_all(ansi::PREPARE_DISPLAY.as_bytes())
+        .and_then(|_| out.flush())?;
     Ok(())
 }
 
+/// Restores the terminal at most once.
 fn restore_term() -> Result<()> {
-    write!(
-        stdout(),
-        "{}{}{}{}",
-        ansi::show_cursor(),
-        ansi::clear_screen(),
-        ansi::track_mouse(false),
-        ansi::alt_screen(false)
-    )?;
-    term::restore()
+    if term::take_init() {
+        // Restore the original display settings, but defer propagation of an error
+        // until after the terminal input mode has been restored.
+        let mut out = stdout();
+        let restore_r = out
+            .write_all(ansi::RESTORE_DISPLAY.as_bytes())
+            .and_then(|_| out.flush());
+
+        // Restoring terminal input mode may also raise an error, but any prior error
+        // takes precedence.
+        let term_r = term::restore();
+        restore_r?;
+        term_r
+    } else {
+        Ok(())
+    }
 }

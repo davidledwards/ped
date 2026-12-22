@@ -4,13 +4,18 @@
 //! keystrokes can be read without blocking. It also provides a means of detecting
 //! terminal size changes via signal handlers.
 
+use crate::ansi;
 use crate::error::{Error, Result};
-use libc::{SA_SIGINFO, SIGWINCH, STDIN_FILENO, STDOUT_FILENO, TCSADRAIN, TIOCGWINSZ, VMIN, VTIME};
+use libc::{SA_SIGINFO, SIG_DFL, SIGHUP, SIGTERM, SIGWINCH, STDIN_FILENO, STDOUT_FILENO};
+use libc::{TCSADRAIN, TCSANOW, TIOCGWINSZ, VMIN, VTIME};
 use libc::{c_int, c_void, sigaction, sighandler_t, siginfo_t, termios, winsize};
 use std::mem::MaybeUninit;
 use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Indicates whether the terminal has been initialized.
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Puts the terminal into raw mode.
 ///
@@ -19,12 +24,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// bytes are available. In this case, the underlying driver waits `1/10` second before
 /// returning with nothing.
 pub fn init() -> Result<()> {
-    default_term().and_then(|mut term| unsafe {
+    let mut term = default_term()?;
+    unsafe {
         libc::cfmakeraw(&mut term);
         term.c_cc[VMIN] = 0;
         term.c_cc[VTIME] = 1;
-        check_err(libc::tcsetattr(STDIN_FILENO, TCSADRAIN, &term))
-    })
+        check_err(libc::tcsetattr(STDIN_FILENO, TCSADRAIN, &term))?;
+    }
+    INITIALIZED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Returns `true` if the terminal has been initialized, clearing the indicator such
+/// that all subsequent calls return `false`.
+///
+/// This ensures that the terminal is restored at most once regardless of whether
+/// restoration is triggered by normal termination, a panic, or a fatal signal.
+pub fn take_init() -> bool {
+    INITIALIZED.swap(false, Ordering::SeqCst)
 }
 
 /// Restores the terminal to its original configuration.
@@ -66,6 +83,7 @@ static DEFAULT_TERM: OnceLock<Result<termios>> = OnceLock::new();
 fn default_term() -> Result<termios> {
     let def_term = DEFAULT_TERM.get_or_init(|| {
         register_winsize_handler();
+        register_fatal_handler();
         let term = unsafe {
             let mut term = MaybeUninit::<termios>::uninit();
             check_err(libc::tcgetattr(STDIN_FILENO, term.as_mut_ptr()))?;
@@ -102,5 +120,44 @@ fn register_winsize_handler() {
         (*sigact_ptr).sa_sigaction = winsize_handler as *const () as sighandler_t;
         check_err(libc::sigaction(SIGWINCH, sigact_ptr, ptr::null_mut()))
             .expect("trying to register signal handler");
+    });
+}
+
+/// Ensures that signal handler is registered at most once.
+static FATAL_HANDLER: OnceLock<()> = OnceLock::new();
+
+/// Signal handler that gets invoked when the process receives a signal whose default
+/// action is to terminate, which restores the terminal and then re-raises the signal
+/// using its default disposition.
+///
+/// Only async-signal-safe operations are performed in this function.
+extern "C" fn fatal_handler(sig: c_int, _: *mut siginfo_t, _: *mut c_void) {
+    unsafe {
+        if take_init() {
+            let seq = ansi::RESTORE_DISPLAY.as_bytes();
+            libc::write(STDOUT_FILENO, seq.as_ptr() as *const c_void, seq.len());
+            if let Some(Ok(term)) = DEFAULT_TERM.get() {
+                libc::tcsetattr(STDIN_FILENO, TCSANOW, term);
+            }
+        }
+        libc::signal(sig, SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// Registers the signal handler to restore the terminal upon receipt of signals whose
+/// default action is to terminate the process.
+fn register_fatal_handler() {
+    FATAL_HANDLER.get_or_init(|| unsafe {
+        let mut sigact = MaybeUninit::<sigaction>::uninit();
+        let sigact_ptr = sigact.as_mut_ptr();
+        check_err(libc::sigemptyset(&mut (*sigact_ptr).sa_mask))
+            .expect("trying to register signal handler");
+        (*sigact_ptr).sa_flags = SA_SIGINFO;
+        (*sigact_ptr).sa_sigaction = fatal_handler as *const () as sighandler_t;
+        for sig in [SIGTERM, SIGHUP] {
+            check_err(libc::sigaction(sig, sigact_ptr, ptr::null_mut()))
+                .expect("trying to register signal handler");
+        }
     });
 }

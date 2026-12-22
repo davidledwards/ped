@@ -21,13 +21,13 @@ pub fn write(text: &str) {
 /// Sets the cursor to a _visible_ state.
 #[inline(always)]
 pub fn show_cursor() {
-    write(ansi::show_cursor());
+    write(ansi::SHOW_CURSOR);
 }
 
 /// Sets the cursor to an _invisible_ state.
 #[inline(always)]
 pub fn hide_cursor() {
-    write(ansi::hide_cursor());
+    write(ansi::HIDE_CURSOR);
 }
 
 impl Writer {
