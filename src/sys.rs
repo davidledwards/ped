@@ -5,6 +5,7 @@
 //! opinionated stance on how to interpret errors.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub trait AsString {
@@ -127,15 +128,13 @@ pub fn is_dir<P: AsRef<Path>>(path: P) -> bool {
 
 /// Returns a lexicographically-sorted list of files contained in `dir`, quietly
 /// discarding any I/O errors when reading the directory.
+///
+/// Symbolic links are followed, so a link is included if it ultimately refers to a
+/// file. Broken links, and links to directories, are excluded.
 pub fn list_files<P: AsRef<Path>>(dir: P) -> Vec<PathBuf> {
     let mut entries = match dir.as_ref().read_dir() {
         Ok(entries) => entries
-            .flat_map(|entry| {
-                entry
-                    .ok()
-                    .filter(|e| e.file_type().ok().map(|t| t.is_file()).unwrap_or(false))
-                    .map(|e| e.path())
-            })
+            .flat_map(|entry| entry.ok().filter(is_file_entry).map(|e| e.path()))
             .collect(),
         Err(_) => {
             vec![]
@@ -143,6 +142,21 @@ pub fn list_files<P: AsRef<Path>>(dir: P) -> Vec<PathBuf> {
     };
     entries.sort();
     entries
+}
+
+/// Returns `true` if `entry` is a file, following symbolic links.
+///
+/// The file type reported by `entry` is used when possible, since it is usually
+/// obtained when reading the directory and requires no additional system call.
+/// Only symbolic links require the target to be queried.
+fn is_file_entry(entry: &fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(t) if t.is_symlink() => fs::metadata(entry.path())
+            .map(|meta| meta.is_file())
+            .unwrap_or(false),
+        Ok(t) => t.is_file(),
+        Err(_) => false,
+    }
 }
 
 /// Returns a lexicographically-sorted list of files and directories contained
@@ -180,6 +194,27 @@ pub fn file_name<P: AsRef<Path>>(path: P) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_files_follows_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = env::temp_dir().join(format!("ped-list-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("real.toml"), "").unwrap();
+        symlink(dir.join("real.toml"), dir.join("link.toml")).unwrap();
+        symlink(dir.join("missing.toml"), dir.join("broken.toml")).unwrap();
+        symlink(dir.join("sub"), dir.join("dirlink")).unwrap();
+
+        let names: Vec<String> = list_files(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(names, vec!["link.toml", "real.toml"]);
+    }
 
     #[test]
     fn strip_dir_on_component_boundary() {
