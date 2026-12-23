@@ -155,7 +155,17 @@ pub fn bindings_content(bindings: &HashMap<Vec<Key>, String>) -> String {
     let mut out = String::new();
     for (key_seq, op) in bindings {
         let key_seq = key_seq.replace(' ', ":");
-        writeln!(out, "'{key_seq}' = '{op}'");
+        if key_seq.contains("'") {
+            write!(out, "\"{key_seq}\"");
+        } else {
+            write!(out, "'{key_seq}'");
+        }
+        write!(out, " = ");
+        if op.contains("'") {
+            writeln!(out, "\"{op}\"");
+        } else {
+            writeln!(out, "'{op}'");
+        }
     }
     out
 }
@@ -208,7 +218,12 @@ pub fn colors_content(colors: &HashMap<String, u8>) -> String {
     let colors = prepare_colors(colors);
     let mut out = String::new();
     for (name, color) in colors {
-        writeln!(out, "'{name}' = {color}");
+        if name.contains("'") {
+            write!(out, "\"{name}\"");
+        } else {
+            write!(out, "'{name}'");
+        }
+        writeln!(out, " = {color}");
     }
     out
 }
