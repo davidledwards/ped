@@ -2,6 +2,12 @@
 
 This file contains relevant information for each release. Please refer to the commit history for more details.
 
+### [0.44.1](https://github.com/davidledwards/ped/tree/v0.44.0) | `2026-12-23`
+
+#### Fixed
+
+- Both `--bindings` and `--colors` might generate incorrect TOML.
+
 ### [0.44.0](https://github.com/davidledwards/ped/tree/v0.44.0) | `2026-12-22`
 
 #### Added
