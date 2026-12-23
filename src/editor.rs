@@ -10,7 +10,7 @@ use crate::render::{Align, Justify, Renderer, Rendering};
 use crate::search::{Match, Pattern};
 use crate::size::{Point, Size};
 use crate::source::Source;
-use crate::style::StyleBuilder;
+use crate::style::{self, StyleBuilder};
 use crate::syntax::Syntax;
 use crate::token::{Position, Tokenizer, TokenizerRef};
 use crate::window::{Window, WindowRef};
@@ -934,9 +934,24 @@ impl Editor {
         if self.tab_hard {
             self.insert_char('\t');
         } else {
-            let n = self.tab_cols - (self.location().col % self.tab_cols);
+            // Tab stops are aligned to display columns rather than character
+            // positions, since wide characters occupy more than one column.
+            let n = self.tab_cols - (self.pos_display_col() % self.tab_cols);
             self.insert_str(&" ".repeat(n as usize));
         }
+    }
+
+    /// Returns the display column of [`Self::pos`], which is the total width, measured
+    /// in terminal cells, of all characters from the beginning of the line.
+    ///
+    /// Widths follow [`style::display_width`], so wide characters count as `2` and a
+    /// hard tab counts as `1`, consistent with how each is rendered.
+    fn pos_display_col(&self) -> u32 {
+        self.buffer()
+            .backward(self.pos())
+            .take_while(|&c| c != '\n')
+            .map(style::display_width)
+            .sum()
     }
 
     /// Inserts the array of `text` at the current buffer position.

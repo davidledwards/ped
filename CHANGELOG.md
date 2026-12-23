@@ -7,12 +7,12 @@ This file contains relevant information for each release. Please refer to the co
 #### Added
 
 - Correctly display wide Unicode characters that occupy two columns.
-- Enhanced terminal initialization and restoration.
-- Improved file completion.
-- Follow symbolic links when listing files in a directory.
 
 #### Fixed
 
+- Enhanced terminal initialization and restoration.
+- Improved file completion.
+- Follow symbolic links when listing files in a directory.
 - Eliminated cursor flickering under certain conditions.
 - Incorrect highlighting of first matched term when starting a search using highlighted text containing wide characters.
 - `kill-window` will succeed and close an unsaved editor even when a file save operation fails.
