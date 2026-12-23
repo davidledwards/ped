@@ -195,6 +195,7 @@ pub fn file_name<P: AsRef<Path>>(path: P) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn list_files_follows_symlinks() {
         use std::os::unix::fs::symlink;
